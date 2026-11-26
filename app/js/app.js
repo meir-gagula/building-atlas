@@ -60,6 +60,7 @@ async function loadProject(id) {
   selected = null; activeIssue = null;
   viewer.state.hidden = new Set(P.hidden || []);
   viewer.load(P);
+  viewer.home();
   viewer.set({ lods, isolate: null, highlight: null, selected: null });
   rerunChecks();
   renderFloorSel(); renderLayers(); renderTasks(); renderPlans(); renderCard();
