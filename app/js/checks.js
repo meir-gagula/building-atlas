@@ -1,0 +1,251 @@
+import { thresholdsOf, profileOf } from './buildingTypes.js';
+
+// Checks engine. Every rule is plain code that explains what it checked.
+// Nothing here "approves" anything: every finding is "for checking with ...".
+
+export const SEVERITY = {
+  critical: { label: 'קריטי לפני יציקה', rank: 0 },
+  high: { label: 'גבוה', rank: 1 },
+  medium: { label: 'בינוני', rank: 2 },
+  info: { label: 'חסר מידע', rank: 3 },
+};
+
+const STRUCT = new Set(['column', 'beam', 'slab', 'core_wall', 'pile_cap', 'grade_beam', 'balcony']);
+const MEP = new Set(['drain', 'riser_drain', 'riser_water', 'duct', 'sprinkler_main', 'sprinkler_head', 'indoor_unit']);
+const SYS_NAME = { plumbing: 'אינסטלציה', hvac: 'מיזוג אוויר', fire: 'כיבוי אש', electric: 'חשמל' };
+const CONCRETE_NOTE = { column: 'בטון עמודים', slab: 'בטון תקרות', beam: 'בטון תקרות', balcony: 'בטון תקרות', pile_cap: 'בטון ביסוס', pile: 'בטון ביסוס', grade_beam: 'בטון ביסוס' };
+
+export function aabb(el) {
+  if (el.shape === 'box') {
+    const [x, y, z] = el.c, [w, h, d] = el.s;
+    return { x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2, z0: z - d / 2, z1: z + d / 2 };
+  }
+  if (el.shape === 'cyl') {
+    const [x, y, z] = el.c, r = el.r, L = el.len / 2;
+    const ext = { x: [r, r, r], y: [r, r, r], z: [r, r, r] };
+    if (el.axis === 'x') ext.x = [L, r, r]; else if (el.axis === 'y') ext.y = [r, L, r]; else ext.z = [r, r, L];
+    const [ex, ey, ez] = ext[el.axis || 'y'];
+    return { x0: x - ex, x1: x + ex, y0: y - ey, y1: y + ey, z0: z - ez, z1: z + ez };
+  }
+  if (el.shape === 'sphere') {
+    const [x, y, z] = el.c, r = el.r;
+    return { x0: x - r, x1: x + r, y0: y - r, y1: y + r, z0: z - r, z1: z + r };
+  }
+  return null;
+}
+
+const TOL = 0.005;
+const hit = (a, b) => a && b && a.x0 < b.x1 - TOL && a.x1 > b.x0 + TOL && a.y0 < b.y1 - TOL && a.y1 > b.y0 + TOL && a.z0 < b.z1 - TOL && a.z1 > b.z0 + TOL;
+const hitXZ = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.z0 < b.z1 && a.z1 > b.z0;
+const r2 = v => Math.round(v * 100) / 100;
+
+export function runChecks(project) {
+  const els = project.elements;
+  const box = new Map(els.map(e => [e.id, aabb(e)]));
+  const issues = [];
+  let k = 0;
+  const lvElev = i => project.levels?.find(l => l.i === i)?.elev ?? 0;
+  const push = (o) => issues.push({ id: `i${++k}`, ...o });
+
+  const structs = els.filter(e => STRUCT.has(e.type));
+  const meps = els.filter(e => MEP.has(e.type));
+  const sleeves = els.filter(e => e.type === 'sleeve');
+
+  // 1. MEP through structure without a sleeve
+  for (const m of meps) {
+    for (const s of structs) {
+      if (!hit(box.get(m.id), box.get(s.id))) continue;
+      const sleeved = sleeves.some(sl => hit(box.get(sl.id), box.get(m.id)) && hit(box.get(sl.id), box.get(s.id)));
+      if (sleeved) continue;
+      push({
+        rule: 'mep_struct', severity: 'critical',
+        title: `${m.name} עובר דרך ${s.name} בלי שרוול`,
+        detail: `המערכת (${SYS_NAME[m.layer] || m.layer}) חוצה רכיב בטון, ולא מצאתי שרוול או פתח מתוכנן במקום. אם יוצקים כך, יצטרכו לקדוח בבטון אחר כך, וזה עלול לפגוע בזיון.`,
+        action: 'לבדוק עם הקונסטרוקטור ויועץ האינסטלציה: להוסיף שרוול לפני יציקה, או להסיט את הצנרת.',
+        who: 'קונסטרוקטור + יועץ ' + (SYS_NAME[m.layer] || ''),
+        elements: [m.id, s.id], sheets: [m.src?.sheet, s.src?.sheet].filter(Boolean),
+      });
+    }
+  }
+
+  // 2. Opening (window/door) hitting a beam or column
+  for (const o of els.filter(e => e.type === 'window' || e.type === 'door')) {
+    for (const s of structs) {
+      if (s.type === 'slab' || s.type === 'balcony') continue;
+      if (!hit(box.get(o.id), box.get(s.id))) continue;
+      const ob = box.get(o.id), sb = box.get(s.id);
+      push({
+        rule: 'opening_struct', severity: 'high',
+        title: `${o.name} נכנס לתוך ${s.name}`,
+        detail: `ראש הפתח בגובה ${r2(ob.y1 - lvElev(o.level))} מ' מהרצפה, ותחתית הקורה בגובה ${r2(sb.y0 - lvElev(o.level))} מ'. לפי התוכנית האדריכלית הפתח גבוה יותר ממה שהשלד מאפשר.`,
+        action: 'לבקש הבהרה מהאדריכל ומהקונסטרוקטור: להנמיך את הפתח או לשנות את הקורה.',
+        who: 'אדריכל + קונסטרוקטור',
+        elements: [o.id, s.id], sheets: [o.src?.sheet, s.src?.sheet].filter(Boolean),
+      });
+    }
+  }
+
+  // 3. Column position: architecture vs structure
+  const hasStructCols = structs.some(c => c.type === 'column');
+  for (const a of hasStructCols ? els.filter(e => e.type === 'arch_column') : []) {
+    const s = structs.find(c => c.type === 'column' && c.grid === a.grid && c.level === a.level);
+    if (!s) {
+      push({ rule: 'col_missing', severity: 'high', title: `עמוד ${a.grid} מופיע באדריכלות ולא בקונסטרוקציה`,
+        detail: 'באחת התוכניות יש עמוד שאין לו מקבילה בשנייה.', action: 'לבדוק עם האדריכל והקונסטרוקטור.', who: 'אדריכל + קונסטרוקטור',
+        elements: [a.id], sheets: [a.src?.sheet].filter(Boolean) });
+      continue;
+    }
+    const d = Math.hypot(a.c[0] - s.c[0], a.c[2] - s.c[2]);
+    if (d > 0.05) push({
+      rule: 'col_offset', severity: 'high',
+      title: `עמוד ${a.grid} ב${s.name.split(', ')[1] || ''}: הסטה של ${Math.round(d * 100)} ס"מ בין אדריכלות לקונסטרוקציה`,
+      detail: `בתוכנית האדריכלית (${a.src?.sheet}) העמוד במקום אחר מאשר בתוכנית הקונסטרוקציה (${s.src?.sheet}). זה משפיע על מידות החדר, על הקירות ועל פתחים סמוכים.`,
+      action: 'לבקש הבהרה: איזו תוכנית נכונה. בדרך כלל הקונסטרוקציה קובעת, והאדריכל מעדכן.',
+      who: 'אדריכל + קונסטרוקטור', elements: [a.id, s.id], sheets: [a.src?.sheet, s.src?.sheet],
+    });
+  }
+
+  // 4. MEP below a suspended ceiling
+  for (const c of els.filter(e => e.type === 'ceiling')) {
+    const cb = box.get(c.id);
+    for (const m of meps) {
+      if (m.type === 'sprinkler_head' || m.level !== c.level) continue;
+      const mb = box.get(m.id);
+      if (!hitXZ(mb, cb) || mb.y0 >= cb.y1 - TOL || mb.y1 < cb.y1 - 0.5) continue; // only things that belong in the ceiling space
+      push({
+        rule: 'below_ceiling', severity: 'high',
+        title: `${m.name} יורדת מתחת לתקרת הגבס`,
+        detail: `תחתית המערכת בגובה ${r2(mb.y0 - lvElev(c.level))} מ', והתקרה מתוכננת בגובה ${r2(cb.y1 - lvElev(c.level) - 0.01)} מ'. היא לא תיכנס מעל התקרה.`,
+        action: 'לבקש הבהרה: להגביה את התעלה, לשנות את מסלולה, או להנמיך את התקרה (לבדוק גובה חדר מינימלי).',
+        who: 'יועץ ' + (SYS_NAME[m.layer] || '') + ' + אדריכל', elements: [m.id, c.id], sheets: [m.src?.sheet, c.src?.sheet],
+      });
+    }
+  }
+
+  // 5. Electrical point inside the wet zone around a shower
+  for (const t of els.filter(e => e.tray)) {
+    const tb = box.get(t.id);
+    for (const p of els.filter(e => e.type === 'socket' && e.level === t.level)) {
+      const [x, , z] = p.c;
+      const dx = Math.max(tb.x0 - x, 0, x - tb.x1), dz = Math.max(tb.z0 - z, 0, z - tb.z1);
+      const d = Math.hypot(dx, dz);
+      if (d < 0.6) push({
+        rule: 'wet_zone', severity: 'high',
+        title: `${p.name}: ${Math.round(d * 100)} ס"מ ממגש המקלחת`,
+        detail: 'השקע נמצא בתוך האזור שסביב המקלחת, שבו תקנות החשמל מגבילות התקנת שקעים (מרחק של כ-60 ס"מ מהמקלחת). זו בדיקה גיאומטרית בלבד.',
+        action: 'לבדוק עם מתכנן החשמל לפני השחלת צנרת: להזיז את השקע או להחליף לאביזר מתאים.',
+        who: 'מתכנן חשמל', elements: [p.id, t.id], sheets: [p.src?.sheet, t.src?.sheet],
+      });
+    }
+  }
+
+  // 6. Concrete grade contradicts the general notes
+  for (const s of els.filter(e => CONCRETE_NOTE[e.type] && e.props?.['בטון'])) {
+    const note = project.notes?.[CONCRETE_NOTE[s.type]];
+    if (note && note !== s.props['בטון']) push({
+      rule: 'concrete', severity: 'critical',
+      title: `${s.name}: סוג בטון ${s.props['בטון']}, בהערות הכלליות ${note}`,
+      detail: `ההערות הכלליות (${project.notesSheet}) קובעות ${note}, אבל ברכיב הזה כתוב ${s.props['בטון']}. אסור להזמין בטון לפני שזה מתברר.`,
+      action: 'לבקש הבהרה מהקונסטרוקטור לפני הזמנת הבטון.',
+      who: 'קונסטרוקטור', elements: [s.id], sheets: [s.src?.sheet, project.notesSheet],
+    });
+  }
+
+  // 7. Building line
+  const bl = els.find(e => e.type === 'building_line');
+  if (bl) {
+    const r = bl.rect;
+    const out = els.filter(e => (e.type === 'balcony' || e.type === 'column' || e.type === 'wall' || e.type === 'slab') && box.get(e.id))
+      .filter(e => { const b = box.get(e.id); return b.x0 < r.x0 || b.x1 > r.x1 || b.z0 < r.z0 || b.z1 > r.z1; });
+    if (out.length) {
+      const worst = Math.max(...out.map(e => { const b = box.get(e.id); return Math.max(r.x0 - b.x0, b.x1 - r.x1, r.z0 - b.z0, b.z1 - r.z1); }));
+      push({
+        rule: 'building_line', severity: 'medium',
+        title: `${out.length} רכיבים חורגים מקו הבניין (עד ${Math.round(worst * 100)} ס"מ)`,
+        detail: 'חלק מהמבנה (בעיקר מרפסות) יוצא מעבר לקו הבניין שבתוכנית ההגשה. לפעמים זו בליטה מותרת לפי התקנות או הקלה שאושרה, ולפעמים לא.',
+        action: 'לבדוק מול ההיתר: האם הבליטה מותרת או אושרה בהקלה.',
+        who: 'אדריכל', elements: [bl.id, ...out.map(e => e.id)], sheets: ['A-000'],
+      });
+    }
+  }
+
+  // 8. Model built from an older revision than one already uploaded
+  const newer = project.sheets.filter(s => s.notApplied);
+  for (const s of newer) {
+    const used = els.filter(e => e.src?.sheet === s.no && e.src?.rev !== s.rev);
+    if (used.length) push({
+      rule: 'revision', severity: 'high',
+      title: `תוכנית ${s.no} עודכנה לגרסה ${s.rev}, והמודל בנוי על גרסה ${used[0].src.rev}`,
+      detail: `${used.length} רכיבים במודל באים מהגרסה הקודמת. ייתכן שהשטח עובד לפי תוכנית ישנה.`,
+      action: 'לוודא שבשטח עובדים לפי הגרסה החדשה, ולעדכן את המודל.',
+      who: 'מנהל העבודה', elements: used.map(e => e.id), sheets: [s.no],
+    });
+  }
+
+  // 9. Missing information
+  for (const d of els.filter(e => e.type === 'drain' && !e.props?.['שיפוע'])) push({
+    rule: 'missing', severity: 'info',
+    title: `${d.name}: לא מצוין שיפוע`,
+    detail: 'בתוכנית אין שיפוע לקו הזה. בלי שיפוע אי אפשר לבדוק אם הקו נכנס בגובה שיש לו.',
+    action: 'לבקש מיועץ האינסטלציה שיפוע וגובה התחלה וסוף.',
+    who: 'יועץ אינסטלציה', elements: [d.id], sheets: [d.src?.sheet],
+  });
+
+  // ---------- checks that depend on the building type ----------
+  const th = thresholdsOf(project), prof = profileOf(project);
+  const why = `ערך הבדיקה שנקבע לסוג "${prof.name}" בהגדרות הפרויקט`;
+
+  // 10. room height, slab to slab minus floor build-up
+  if (th.minCeiling) {
+    const slabs = els.filter(e => e.type === 'slab');
+    for (const s0 of slabs) {
+      const s1 = slabs.find(t => t.level === s0.level + 1);
+      if (!s1) continue;
+      const clear = box.get(s1.id).y0 - (box.get(s0.id).y1 + 0.12);
+      if (clear < th.minCeiling - 0.005) push({
+        rule: 'room_height', severity: 'medium',
+        title: `גובה חדר נטו ${r2(clear)} מ' ב${(project.levels.find(l => l.i === s0.level)?.name) || 'קומה'}, נמוך מ-${th.minCeiling} מ'`,
+        detail: `מרצפה גמורה (בהנחה של 12 ס"מ מילוי וריצוף) ועד תחתית התקרה. ${why}.`,
+        action: 'לבדוק עם האדריכל את הגובה הנדרש בהיתר ואת עובי המילוי בפועל.', who: 'אדריכל', elements: [s0.id, s1.id], sheets: [s0.src?.sheet],
+      });
+    }
+  }
+  // 11. door width (accessibility)
+  if (th.minDoor) for (const d of els.filter(e => e.type === 'door')) {
+    const w = d.w ?? Math.max(d.s?.[0] || 0, d.s?.[2] || 0);
+    if (w < th.minDoor - 0.005) push({
+      rule: 'door_width', severity: 'medium',
+      title: `${d.name}: רוחב ${Math.round(w * 100)} ס"מ, פחות מ-${Math.round(th.minDoor * 100)} ס"מ`,
+      detail: `רוחב הפתח קטן מ${why}. בדלת שנמצאת בדרך נגישה זה עלול לא לעמוד בדרישות הנגישות.`,
+      action: 'לבדוק עם יועץ הנגישות אם הדלת בדרך נגישה, ולהזמין משקוף ברוחב הנכון לפני הבנייה.', who: 'אדריכל + יועץ נגישות', elements: [d.id], sheets: [d.src?.sheet],
+    });
+  }
+  // 12. railing / parapet height
+  if (th.minRailing) for (const r of els.filter(e => e.type === 'railing' || e.type === 'parapet')) {
+    const h = r.s?.[1] || 0;
+    if (h < th.minRailing - 0.005) push({
+      rule: 'railing', severity: 'high',
+      title: `${r.name}: גובה ${Math.round(h * 100)} ס"מ, פחות מ-${Math.round(th.minRailing * 100)} ס"מ`,
+      detail: `מעקה נמוך מ${why}. סכנת נפילה.`, action: 'לבדוק עם האדריכל ויועץ הבטיחות לפני הזמנת המעקה.', who: 'אדריכל + יועץ בטיחות', elements: [r.id], sheets: [r.src?.sheet],
+    });
+  }
+  // 13. low window sills above the ground floor (child safety)
+  if (th.minSillUpper) for (const w of els.filter(e => e.type === 'window' && (e.level ?? 0) >= 1 && e.sill != null && e.sill > 0)) {
+    if (w.sill < th.minSillUpper - 0.005) push({
+      rule: 'low_sill', severity: 'medium',
+      title: `${w.name}: אדן בגובה ${Math.round(w.sill * 100)} ס"מ בקומה עליונה`,
+      detail: `במבנה מסוג "${prof.name}" חלון נמוך מ-${Math.round(th.minSillUpper * 100)} ס"מ בקומה עליונה הוא סכנת נפילה לילדים, אלא אם יש מעקה או מגביל פתיחה.`,
+      action: 'לבדוק עם האדריכל: מגביל פתיחה, זכוכית קבועה בחלק התחתון, או מעקה.', who: 'אדריכל + יועץ בטיחות', elements: [w.id], sheets: [w.src?.sheet],
+    });
+  }
+  // 14. sprinklers expected but none in the model
+  if (prof.sprinklers && els.some(e => e.type === 'slab') && !els.some(e => e.type === 'sprinkler_main' || e.type === 'sprinkler_head')) push({
+    rule: 'no_sprinklers', severity: 'info',
+    title: 'לא נמצאה מערכת ספרינקלרים במודל',
+    detail: `במבנה מסוג "${prof.name}" בדרך כלל נדרשת מערכת מתזים לפי תוכנית הבטיחות. אולי התוכנית עוד לא הועלתה.`,
+    action: 'לוודא מול יועץ הבטיחות אם נדרשת מערכת, ולהעלות את תוכנית הספרינקלרים.', who: 'יועץ בטיחות אש', elements: [], sheets: [],
+  });
+
+  issues.sort((a, b) => SEVERITY[a.severity].rank - SEVERITY[b.severity].rank);
+  return issues;
+}

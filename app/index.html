@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f2a44">
+  <title>אטלס הבניין (בטא)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script type="importmap">
+  { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  } }
+  </script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <rect width="32" height="32" rx="5" fill="#ffc21a"/>
+        <path d="M7 25V13l9-6 9 6v12" fill="none" stroke="#0f2a44" stroke-width="2.2"/>
+        <path d="M7 19h18M16 7v18" fill="none" stroke="#0f2a44" stroke-width="1.2" stroke-dasharray="2 1.6"/>
+      </svg>
+      <b>אטלס הבניין</b><span class="beta">בטא</span>
+    </div>
+    <select id="projSel" aria-label="פרויקט"></select>
+    <button id="typeBtn" class="type-btn" title="סוג המבנה והגדרות בדיקה">סוג המבנה</button>
+    <div class="top-actions">
+      <button id="newProj">פרויקט חדש</button>
+      <button id="exportProj" class="ghost">שמירה לקובץ</button>
+      <label class="btn ghost">פתיחה מקובץ<input type="file" id="importProj" accept=".json" hidden></label>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="side">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="layers" class="on">שכבות</button>
+        <button role="tab" data-tab="issues">התראות <span id="issueCount" class="count"></span></button>
+        <button role="tab" data-tab="tasks">משימות <span id="taskCount" class="count"></span></button>
+        <button role="tab" data-tab="plans">תוכניות</button>
+      </nav>
+      <div id="tab-layers" class="tab on"></div>
+      <div id="tab-issues" class="tab"></div>
+      <div id="tab-tasks" class="tab"></div>
+      <div id="tab-plans" class="tab"></div>
+    </aside>
+
+    <main id="stage">
+      <div id="canvasHost"></div>
+      <div id="banner" class="banner" hidden></div>
+      <div class="toolbar">
+        <label class="tool">קומות
+          <select id="floorSel"></select>
+        </label>
+        <label class="tool"><input type="checkbox" id="cutYOn"> חתך אופקי
+          <input type="range" id="cutY" min="-2" max="10.4" step="0.05" value="4.5" aria-label="גובה החתך">
+        </label>
+        <label class="tool"><input type="checkbox" id="cutXOn"> חתך אנכי
+          <input type="range" id="cutX" min="-1" max="19" step="0.05" value="9" aria-label="מיקום החתך">
+        </label>
+        <div class="tool views">
+          <button data-view="home" title="מבט כללי">⌂</button>
+          <button data-view="top">מלמעלה</button>
+          <button data-view="south">דרום</button>
+          <button data-view="north">צפון</button>
+          <button data-view="east">מזרח</button>
+          <button data-view="west">מערב</button>
+        </div>
+        <button id="lookBtn" class="ghost" aria-pressed="false" title="מעבר בין מראה אמיתי לצבע לפי מקצוע">צבע לפי מקצוע</button>
+        <button id="restoreAll" class="ghost">להחזיר הכול</button>
+      </div>
+      <section id="card" class="card" hidden></section>
+    </main>
+  </div>
+
+  <dialog id="modal"><div id="modalBody"></div></dialog>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

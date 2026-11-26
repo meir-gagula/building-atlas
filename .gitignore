@@ -1,0 +1,4 @@
+# test plans downloaded for development, not part of the site
+test-plans/
+.claude/
+__pycache__/
