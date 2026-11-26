@@ -262,13 +262,39 @@ export function runChecks(project) {
     action: 'לבקש הבהרה מהאדריכל לפני בניית הפתחים והזמנת המסגרות.', who: 'אדריכל', elements: ids, sheets: [o.src?.sheet, 'רשימת דלתות וחלונות'],
   });
 
+  // 16. a beam that hangs below the suspended ceiling
+  for (const c of els.filter(e => e.type === 'ceiling')) {
+    const cb = box.get(c.id);
+    const low = els.filter(e => e.type === 'beam' && e.level === c.level).filter(bm => { const bb = box.get(bm.id); return hitXZ(bb, cb) && bb.y0 < cb.y0 - TOL; });
+    if (low.length) {
+      const bb = box.get(low[0].id);
+      push({
+        rule: 'beam_below_ceiling', severity: 'medium',
+        title: `${low.length} קורות יורדות מתחת לתקרה התלויה ב${project.levels?.find(l => l.i === c.level)?.name || 'קומה'}`,
+        detail: `תחתית הקורה בגובה ${r2(bb.y0 - lvElev(c.level))} מ', והתקרה בגובה ${r2(cb.y0 - lvElev(c.level))} מ'. הקורה תבלוט מתחת לתקרה, או שצריך להנמיך את התקרה.`,
+        action: 'לתאם בין האדריכל לקונסטרוקטור: להנמיך את התקרה, לשנות את הקורה, או לחפות אותה.', who: 'אדריכל + קונסטרוקטור',
+        elements: [c.id, ...low.map(x => x.id)], sheets: [c.src?.sheet, low[0].src?.sheet],
+      });
+    }
+  }
+  // 17. the specification and the general notes name different concrete
+  for (const [key, sp] of Object.entries(project.specConcrete || {})) {
+    const note = project.notes?.[key];
+    if (note && note !== sp.grade) push({
+      rule: 'spec_vs_notes', severity: 'high',
+      title: `${key}: ${note} בהערות הכלליות, ${sp.grade} במפרט (סעיף ${sp.num})`,
+      detail: 'שני מסמכי חוזה סותרים זה את זה. ספק הבטון יספק לפי ההזמנה, ולכן חייבים להחליט לפני היציקה.',
+      action: 'לבקש מהקונסטרוקטור הבהרה בכתב: איזה סוג בטון נכון.', who: 'קונסטרוקטור', elements: [], sheets: [project.notesSheet, project.specSheet],
+    });
+  }
+
   // Findings that rest on an estimated value are marked, so they are not taken as fact.
-  const HEIGHT_RULES = new Set(['opening_struct', 'below_ceiling', 'room_height', 'low_sill', 'railing', 'mep_struct']);
+  const HEIGHT_RULES = new Set(['opening_struct', 'below_ceiling', 'room_height', 'low_sill', 'railing', 'mep_struct', 'beam_below_ceiling']);
   for (const i of issues) {
     if (!HEIGHT_RULES.has(i.rule)) continue;
     for (const id of i.elements) {
       const e = byId.get(id);
-      const key = e?.est && Object.keys(e.est).find(k => /גובה|מפלס|אדן|עובי/.test(k));
+      const key = e?.est && Object.keys(e.est).find(k => /גובה|מפלס|אדן|עובי|מיקום|שטח/.test(k));
       if (key) { i.assumed = e.est[key]; break; }
     }
   }
@@ -295,6 +321,9 @@ export function missingInfo(project) {
   if (!project.notes || !project.notes['בטון עמודים']) out.push({ title: 'סוג הבטון לא ידוע', count: null, need: 'הערות כלליות לקונסטרוקציה', impact: 'בדיקת סוג בטון ורשימה לפני יציקה' });
   const sys = [['electric', 'חשמל'], ['plumbing', 'אינסטלציה'], ['hvac', 'מיזוג אוויר'], ['fire', 'כיבוי אש']].filter(([l]) => !els.some(e => e.layer === l)).map(([, n]) => n);
   if (sys.length) out.push({ title: `אין תוכניות ${sys.join(', ')}`, count: null, need: `תוכניות ${sys.join(', ')}`, impact: 'התנגשויות בין מערכות לשלד ולתקרות' });
+  if (!project.spec?.length) out.push({ title: 'אין מפרט טכני', count: null, need: 'מפרט טכני (PDF עם טקסט, לא סריקה)', impact: 'כרטיס כל רכיב יציג את סעיפי המפרט שלו, ובדיקת סתירות בין המפרט להערות' });
+  if (els.some(e => e.type === 'column') && !els.some(e => e.type === 'beam')) out.push({ title: 'אין קורות במודל', count: null, need: 'חתך שעובר דרך קורות, או תוכנית תקרות וקורות', impact: 'קורות מול חלונות, תעלות ותקרות תלויות' });
+  if (count(/^מיקום$/)) out.push({ title: 'מיקום הקורות משוער', count: count(/^מיקום$/), need: 'תוכנית תקרות וקורות של הקונסטרוקטור', impact: 'כל בדיקה שמערבת קורות' });
   if (count(/^סוג$/)) out.push({ title: 'סוג הקירות נקבע לפי עובי בלבד', count: count(/^סוג$/), need: 'מקרא חומרים בתוכנית או מפרט טכני', impact: 'כרטיס הרכיב וכמויות' });
   return out;
 }

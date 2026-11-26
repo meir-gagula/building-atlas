@@ -84,6 +84,29 @@ class Page:
             self.ops.append(f"BT /F1 {12 if i == 0 else 9} Tf 870 {118 - i * 24} Td ({s}) Tj ET")
 
 
+def write_pdf_pages(path, pages):
+    n = len(pages)
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            ("<< /Type /Pages /Kids [" + " ".join(f"{3 + 2 * i} 0 R" for i in range(n)) + f"] /Count {n} >>").encode()]
+    font_id = 3 + 2 * n
+    for i, pg in enumerate(pages):
+        content = "\n".join(pg.ops).encode('latin-1')
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Contents {4 + 2 * i} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode())
+        objs.append(b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream")
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    for o in offs:
+        out += f"{o:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    open(path, 'wb').write(out)
+
+
 def write_pdf(path, page):
     content = "\n".join(page.ops).encode('latin-1')
     objs = [
@@ -178,6 +201,13 @@ for lv in (2.7, 6.0, 9.3):
     y = OY + lv * K * 0.55
     c.ops.append(f"q 0.4 w [4 3] 0 d {x0:.1f} {y:.1f} m {x1:.1f} {y:.1f} l S Q")
     c.text(x0 - 60, y - 3, f'+{lv:.2f}', 9, raw=True); c.text(x0 - 110, y - 3, 'CLG', 9, raw=True)
+# slab soffits 30 cm under each upper level, and beams hanging to 75 cm under it (short lines)
+for lv in (3.3, 6.6, 9.9):
+    ys = OY + (lv - 0.30) * K * 0.55
+    c.ops.append(f"q 0.9 w {x0:.1f} {ys:.1f} m {x1:.1f} {ys:.1f} l S Q")
+    yb = OY + (lv - 0.75) * K * 0.55
+    for bx in (x0, x0 + 7.5 * K - 0.15 * K, x1 - 0.3 * K):
+        c.ops.append(f"q 0.9 w {bx:.1f} {yb:.1f} m {bx + 0.3 * K:.1f} {yb:.1f} l S Q")
 c.title('A-301', 'SECTION A-A', 'ARCHITECTURE', 'B')
 write_pdf(os.path.join(here, 'A-301_section.pdf'), c)
 
@@ -199,3 +229,23 @@ s.text(860, 160, 'CONCRETE B-30, COLUMNS 40/40', 9, raw=True)
 s.title('S-201', 'COLUMNS AND SLAB PLAN', 'STRUCTURAL', 'C')
 write_pdf(os.path.join(here, 'S-201_columns.pdf'), s)
 print('written to', here)
+
+# ---- technical specification, 2 pages (columns B-30 here, B-40 in the general notes: planted) ----
+sp1, sp2 = Page(), Page()
+sp1.text(100, 790, 'TECHNICAL SPECIFICATION', 14, raw=True)
+for pg, lines in ((sp1, ['02.01 CAST IN SITU CONCRETE: ALL CONCRETE ACCORDING TO THE GENERAL NOTES.',
+                         '02.02 CONCRETE FOR COLUMNS B-30, MAX AGGREGATE 19 MM, MECHANICAL VIBRATION.',
+                         '02.03 CONCRETE FOR SLABS AND BEAMS B-30, WET CURING 7 DAYS.',
+                         '04.01 MASONRY: EXTERIOR WALLS CONCRETE BLOCK 22 CM WITH THERMAL INSULATION 5 CM.',
+                         '04.02 INTERIOR WALLS CONCRETE BLOCK 10 CM.',
+                         '05.01 WATERPROOFING: ROOF BITUMEN MEMBRANES 2 LAYERS, FLOOD TEST 72 HOURS.']),
+                  (sp2, ['06.01 DOORS: INTERIOR DOORS SOLID WOOD, STEEL FRAME 1.25 MM.',
+                         '09.01 PLASTER: INTERIOR GYPSUM PLASTER 1.5 CM, EXTERIOR CEMENT PLASTER 3 LAYERS.',
+                         '10.01 TILING: PORCELAIN 60X60 R10, WET ROOMS R11.',
+                         '12.01 ALUMINIUM: WINDOWS SERIES 7000 OR EQUAL, DOUBLE GLAZING 4-12-4.'])):
+    for i, line in enumerate(lines):
+        pg.text(100, 750 - i * 26, line, 10, raw=True)
+sp1.title('SP-01', 'TECHNICAL SPECIFICATION', 'SPECIFICATION', 'A')
+sp2.title('SP-01', 'TECHNICAL SPECIFICATION', 'SPECIFICATION', 'A')
+write_pdf_pages(os.path.join(here, 'SP-01_specification.pdf'), [sp1, sp2])
+print('spec written')

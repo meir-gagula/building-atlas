@@ -279,7 +279,9 @@ function cleanWalls(walls, texts, k) {
 // Turn the confirmed detection into model elements.
 export function buildElements(det, opts) {
   const { k } = det;
-  const { floors, fh, slab, sheet, rev, disc, existingAxes } = opts;
+  const { floors, fh, sheet, rev, disc, existingAxes } = opts;
+  const sec = opts.section || null;
+  const slab = sec?.slabTotal || opts.slab;
   const schedule = opts.schedule || {}, notes = opts.notes || {};
   const fhKnown = opts.fhSource || null; // e.g. 'חתך A-301' when floor heights were read from a section
   // Every value is either read (no mark), inferred (how), or estimated (why + what is needed to know).
@@ -369,9 +371,47 @@ export function buildElements(det, opts) {
       els.push({ id: id(), shape: 'box', layer: 'structure', lod: 1, level: i, type: 'slab', name: i === 0 ? 'רצפה' : i === floors ? 'תקרת גג' : `תקרה מעל ${lvName(i - 1)}`,
         c: [(bx0 + bx1) / 2, i * fh - slab / 2, (bz0 + bz1) / 2], s: [bx1 - bx0 + 0.1, slab, bz1 - bz0 + 0.1],
         props: { 'עובי': `${Math.round(slab * 100)} ס"מ`, 'גבולות': 'לפי קווי החוץ של הקירות', 'בטון': notes['בטון תקרות'] || 'לא ידוע' },
-        est: { 'עובי': `עובי התקרה לא נקרא מהגיליונות, הונח ${Math.round(slab * 100)} ס"מ. כדי לדעת: חתך או תוכנית תקרות`, ...(notes['בטון תקרות'] ? {} : { 'בטון': 'כדי לדעת: הערות כלליות לקונסטרוקציה' }), ...(estH && i > 0 ? { 'מפלס': estH } : {}) },
-        inferred: { 'גבולות': 'מהיקף הקירות שזוהו', ...(notes['בטון תקרות'] ? { 'בטון': 'לפי ההערות הכלליות' } : {}), ...(infH && i > 0 ? { 'מפלס': infH } : {}) },
+        est: { ...(sec?.slabTotal ? {} : { 'עובי': `עובי התקרה לא נקרא מהגיליונות, הונח ${Math.round(slab * 100)} ס"מ. כדי לדעת: חתך או תוכנית תקרות` }), ...(notes['בטון תקרות'] ? {} : { 'בטון': 'כדי לדעת: הערות כלליות לקונסטרוקציה' }), ...(estH && i > 0 ? { 'מפלס': estH } : {}) },
+        inferred: { 'גבולות': 'מהיקף הקירות שזוהו', ...(sec?.slabTotal ? { 'עובי': `מחתך ${sec.source}: מרצפה גמורה עד תחתית התקרה (כולל מילוי וריצוף)` } : {}), ...(notes['בטון תקרות'] ? { 'בטון': 'לפי ההערות הכלליות' } : {}), ...(infH && i > 0 ? { 'מפלס': infH } : {}) },
         src: { ...src, conf: 'נמוכה: הוסק מהיקף הקירות' } });
+    }
+  }
+  if (sec && isFinite(bx0)) {
+    const cols = det.columns.filter(c => c.on).map(c => ({ x: X((c.x0 + c.x1) / 2), z: Z((c.y0 + c.y1) / 2), w: Math.min((c.x1 - c.x0) * k, (c.y1 - c.y0) * k) }));
+    for (let i = 0; i < floors; i++) {
+      const base = i * fh, soffit = base + fh - slab;
+      if (!arch && sec.beamDepth && cols.length > 1) {
+        const bh = sec.beamDepth - slab, bw = Math.min(...cols.map(c => c.w), 0.4);
+        const lines = (key, other) => {
+          const g = {};
+          for (const c of cols) (g[Math.round(c[key] * 4)] ||= []).push(c);
+          for (const list of Object.values(g)) {
+            list.sort((p, q) => p[other] - q[other]);
+            for (let j = 0; j + 1 < list.length; j++) {
+              const p = list[j], q = list[j + 1], a = p[other] + p.w / 2, b2 = q[other] - q.w / 2, mid = (a + b2) / 2;
+              if (b2 - a < 0.5) continue;
+              const pos = key === 'x' ? [p.x, soffit - bh / 2, mid] : [mid, soffit - bh / 2, p.z];
+              els.push({ id: id(), shape: 'box', layer: 'structure', lod: 2, level: i, type: 'beam', name: `קורה (משוערת לפי צירים), ${lvName(i)}`,
+                c: pos, s: key === 'x' ? [bw, bh, b2 - a] : [b2 - a, bh, bw],
+                props: { 'עומק מתחת לתקרה': `${Math.round(bh * 100)} ס"מ`, 'רוחב': `${Math.round(bw * 100)} ס"מ`, 'בטון': notes['בטון תקרות'] || 'לא ידוע' },
+                inferred: { 'עומק מתחת לתקרה': `מחתך ${sec.source}`, ...(notes['בטון תקרות'] ? { 'בטון': 'לפי ההערות הכלליות' } : {}) },
+                est: { 'מיקום': 'הקורה נראית בחתך במקום אחד. הונח שיש קורה בין כל שני עמודים סמוכים. כדי לדעת: תוכנית תקרות וקורות של הקונסטרוקטור',
+                  'רוחב': 'הונח כרוחב העמוד. כדי לדעת: תוכנית תקרות', ...(notes['בטון תקרות'] ? {} : { 'בטון': 'כדי לדעת: הערות כלליות' }) },
+                src: { ...src, conf: 'נמוכה: עומק מהחתך, מיקום משוער' } });
+            }
+          }
+        };
+        lines('x', 'z');
+        lines('z', 'x');
+      }
+      if (arch && sec.ceilingH && sec.ceilingH < fh - slab) {
+        els.push({ id: id(), shape: 'box', layer: 'finishes', lod: 3, level: i, type: 'ceiling', name: `תקרה תלויה, ${lvName(i)}`, opacity: 0.85,
+          c: [(bx0 + bx1) / 2, base + sec.ceilingH, (bz0 + bz1) / 2], s: [bx1 - bx0 - 0.3, 0.02, bz1 - bz0 - 0.3],
+          props: { 'גובה': `${sec.ceilingH.toFixed(2)} מ'`, 'שטח': 'כל הקומה' },
+          inferred: { 'גובה': `מחתך ${sec.source}` },
+          est: { 'שטח': 'החתך מראה תקרה תלויה רק במקום שבו הוא עובר. הונח שהיא בכל הקומה. כדי לדעת: תוכנית תקרות של האדריכל' },
+          src: { ...src, conf: 'בינונית: גובה מהחתך, היקף משוער' } });
+      }
     }
   }
   const axesOut = existingAxes || { x: det.axes.x.map(a => [a.name, X(a.pos)]), z: det.axes.z.map(a => [a.name, Z(a.pos)]) };

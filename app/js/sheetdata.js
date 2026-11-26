@@ -90,7 +90,7 @@ export function readLevels(texts) {
     if (v == null) continue;
     const row = rs.find(r => r.items.includes(t));
     const label = (row?.items || []).filter(o => o !== t && Math.abs(o.x - t.x) < 160).map(o => o.str).join(' ');
-    vals.push({ v, kind: CEIL.test(label + s) ? 'ceiling' : ROOF.test(label + s) ? 'roof' : FLOOR.test(label + s) ? 'floor' : 'unknown', label: label.slice(0, 40) });
+    vals.push({ v, kind: CEIL.test(label + s) ? 'ceiling' : ROOF.test(label + s) ? 'roof' : FLOOR.test(label + s) ? 'floor' : 'unknown', label: label.slice(0, 40), x: t.x, y: t.y });
   }
   const uniq = (arr) => [...new Set(arr.map(x => Math.round(x * 100) / 100))].sort((a, b) => a - b);
   let floors = uniq(vals.filter(x => x.kind === 'floor' || x.kind === 'unknown').map(x => x.v));
@@ -131,4 +131,101 @@ export function readNotes(texts) {
 // Opening marks (W1, D3...) written next to openings on a plan.
 export function markTexts(texts) {
   return texts.filter(t => MARK.test(t.str.trim().replace(/\s/g, ''))).map(t => ({ ...t, mark: t.str.trim().replace(/[\s-]/g, '').toUpperCase() }));
+}
+
+
+// ---------------- sections: slab thickness, beam depth, suspended ceilings ----------------
+// The level marks on the section give the vertical scale (their text height vs their value),
+// so the drawing's own lines can be turned into elevations without trusting a scale note.
+export function readSection(v) {
+  const lv = readLevels(v.texts);
+  const pts = lv.raw.filter(r => r.kind !== 'ceiling' && r.kind !== 'unknown' || lv.floors.includes(Math.round(r.v * 100) / 100));
+  // a level mark is written next to its own horizontal line: use the line's height, not the text's
+  const hLines = v.segs.filter(sg => !sg.dash && Math.abs(sg.y1 - sg.y2) < 0.6).map(sg => ({ y: (sg.y1 + sg.y2) / 2, x0: Math.min(sg.x1, sg.x2), x1: Math.max(sg.x1, sg.x2) }));
+  // (the text sits a little above or on its line; the spacing between marks gives the scale,
+  //  and the long lines nearest the marks fix the offset afterwards)
+  const uniqV = [...new Map(pts.map(p => [p.v, p])).values()];
+  if (uniqV.length < 2) return null;
+  // least squares: y = a + b * v
+  const n = uniqV.length, sx = uniqV.reduce((t, p) => t + p.v, 0), sy = uniqV.reduce((t, p) => t + p.y, 0);
+  const sxx = uniqV.reduce((t, p) => t + p.v * p.v, 0), sxy = uniqV.reduce((t, p) => t + p.v * p.y, 0);
+  const b = (n * sxy - sx * sy) / (n * sxx - sx * sx), a = (sy - b * sx) / n;
+  if (!isFinite(b) || b <= 0) return null;
+  let off = 0;
+  {
+    const maxL = Math.max(...hLines.map(l => l.x1 - l.x0));
+    const longY = hLines.filter(l => l.x1 - l.x0 >= maxL * 0.4).map(l => (l.y - a) / b);
+    const diffs = uniqV.map(p => { let best = null; for (const e of longY) { const d = e - p.v; if (Math.abs(d) < 0.25 && (best == null || Math.abs(d) < Math.abs(best))) best = d; } return best; }).filter(d => d != null).sort((p, q) => p - q);
+    if (diffs.length) off = diffs[Math.floor(diffs.length / 2)];
+  }
+  const elev = y => (y - a) / b - off;
+  const H = v.segs.filter(sg => !sg.dash && Math.abs(sg.y1 - sg.y2) < 0.6).map(sg => ({ e: elev((sg.y1 + sg.y2) / 2), len: Math.abs(sg.x2 - sg.x1) / b }));
+  if (!H.length) return null;
+  const maxLen = Math.max(...H.map(h => h.len));
+  const long = H.filter(h => h.len >= maxLen * 0.4), short = H.filter(h => h.len >= 0.15 && h.len < maxLen * 0.4);
+  const floors = lv.floors;
+  const per = [];
+  for (let i = 1; i < floors.length; i++) {
+    const L = floors[i], below = floors[i - 1];
+    const soffits = long.filter(h => h.e < L - 0.05 && h.e > L - 0.65).map(h => h.e);
+    if (!soffits.length) continue;
+    const soffit = Math.min(...soffits);
+    const beams = short.filter(h => h.e < soffit - 0.08 && h.e > soffit - 1.0).map(h => h.e);
+    const ceil = lv.ceilings.find(c => c > below + 1.8 && c < soffit);
+    per.push({ level: L, slabTotal: +(L - soffit).toFixed(2), beamBottomAbove: beams.length ? +(Math.min(...beams) - below).toFixed(2) : null,
+      beamDepth: beams.length ? +(L - Math.min(...beams)).toFixed(2) : null, ceilingH: ceil != null ? +(ceil - below).toFixed(2) : null });
+  }
+  if (!per.length) return null;
+  const med = arr => { const x = arr.filter(q => q != null).sort((p, q) => p - q); return x.length ? x[Math.floor(x.length / 2)] : null; };
+  return { per, slabTotal: med(per.map(p => p.slabTotal)), beamDepth: med(per.map(p => p.beamDepth)), ceilingH: med(per.map(p => p.ceilingH)), floors };
+}
+
+// ---------------- technical specification ----------------
+// Splits the text into numbered clauses ("02.01", "4.2.1") and keeps each one's text.
+export function readSpecPage(texts) {
+  const lines = rows(texts, 4).map(r => r.items.map(t => t.str).join(' ').trim()).filter(Boolean);
+  const out = [];
+  let cur = null;
+  for (const line of lines) {
+    const m = line.match(/^(\d{1,2}(?:\.\d{1,3}){1,3})\.?\s+(.+)$/);
+    if (m) { cur = { num: m[1], title: m[2].slice(0, 80), text: m[2] }; out.push(cur); }
+    else if (cur && cur.text.length < 1500) cur.text += ' ' + line;
+  }
+  return out;
+}
+
+const SPEC_MAP = [
+  [/^(slab|column|beam|core_wall|pile_cap|grade_beam|balcony|pile|blinding)$/, ['02'], /בטון|concrete|זיון|reinforc/i],
+  [/^wall$/, ['04', '09'], /בלוק|בנייה|masonry|block|טיח|plaster/i],
+  [/^window$/, ['12'], /אלומיניום|חלון|aluminium|aluminum|window|glazing/i],
+  [/^door$/, ['06', '12'], /דלת|door|נגרות|joinery/i],
+  [/^(flooring|cladding)$/, ['10'], /ריצוף|חיפוי|tile|tiling|floor/i],
+  [/^(roof_membrane|parapet)$/, ['05'], /איטום|waterproof|membrane/i],
+  [/^(panel|socket|switch|light|conduit)$/, ['08'], /חשמל|electric/i],
+  [/^(drain|riser_drain|riser_water|toilet|sink|shower|sleeve)$/, ['07'], /אינסטלציה|צנרת|plumb|pipe|drain/i],
+  [/^(duct|indoor_unit|outdoor_unit|diffuser)$/, ['15'], /מיזוג|hvac|duct|air/i],
+  [/^(sprinkler_main|sprinkler_head|smoke_detector|hose_cabinet)$/, ['34'], /כיבוי|ספרינקלר|sprinkler|fire/i],
+  [/^(rebar_col|rebar_beam|rebar_mesh)$/, ['02'], /ברזל|זיון|reinforc|rebar/i],
+];
+
+export function specFor(el, clauses) {
+  if (!clauses?.length) return [];
+  const rule = SPEC_MAP.find(([re]) => re.test(el.type));
+  if (!rule) return [];
+  const [, chapters, kw] = rule;
+  return clauses.filter(c => chapters.includes(c.num.split('.')[0].padStart(2, '0')) || kw.test(c.title)).slice(0, 4);
+}
+
+// Concrete grades named in the specification, for comparison with the general notes.
+export function specConcrete(clauses) {
+  const out = {};
+  for (const c of clauses || []) {
+    const t = c.text;
+    const g = t.match(/(?:ב|B|C)\s?-?\s?(\d{2})(?:\/(\d{2}))?/);
+    if (!g || !/(בטון|concrete)/i.test(t)) continue;
+    const grade = `ב-${g[2] || g[1]}`;
+    if (/(עמוד|column)/i.test(t)) out['בטון עמודים'] ||= { grade, num: c.num };
+    if (/(תקר|slab)/i.test(t)) out['בטון תקרות'] ||= { grade, num: c.num };
+  }
+  return out;
 }

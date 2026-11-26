@@ -278,3 +278,5 @@ fieldset.choice label input[type=number] { max-width: 120px; }
 .missing ul { list-style: none; padding: 0; margin: 0 0 10px; }
 .missing li { border: 1.5px solid #f0d27a; background: #fffaf0; border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; font-size: 13.5px; line-height: 1.5; }
 .inline-check { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--ink) !important; }
+
+.clause { white-space: pre-wrap; line-height: 1.7; font-size: 14.5px; max-width: 70ch; }

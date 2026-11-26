@@ -12,6 +12,7 @@ export async function pdfjs() {
 }
 
 const DISC = [
+  ['מפרט', ['מפרט טכני', 'specification', 'מפרט'], 'SP'],
   ['קונסטרוקציה', ['קונסטרוקציה', 'זיון', 'ברזל', 'כלונס', 'structural', 'reinforcement'], 'S'],
   ['חשמל', ['חשמל', 'תאורה', 'לוח חשמל', 'electrical', 'lighting'], 'E'],
   ['אינסטלציה', ['אינסטלציה', 'ביוב', 'ניקוז', 'מים', 'plumbing', 'drainage'], 'P'],

@@ -9,7 +9,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
 endobj
 4 0 obj
-<< /Length 1254 >>
+<< /Length 1734 >>
 stream
 q 1.2 w 300.0 230.0 m 725.2 230.0 l S Q
 BT /F1 10 Tf 745.20 227.00 Td (±0.00) Tj ET
@@ -34,6 +34,18 @@ BT /F1 9 Tf 190.00 320.54 Td (CLG) Tj ET
 q 0.4 w [4 3] 0 d 300.0 375.0 m 725.2 375.0 l S Q
 BT /F1 9 Tf 240.00 371.99 Td (+9.30) Tj ET
 BT /F1 9 Tf 190.00 371.99 Td (CLG) Tj ET
+q 0.9 w 300.0 276.8 m 725.2 276.8 l S Q
+q 0.9 w 300.0 269.8 m 308.5 269.8 l S Q
+q 0.9 w 508.3 269.8 m 516.9 269.8 l S Q
+q 0.9 w 716.7 269.8 m 725.2 269.8 l S Q
+q 0.9 w 300.0 328.2 m 725.2 328.2 l S Q
+q 0.9 w 300.0 321.2 m 308.5 321.2 l S Q
+q 0.9 w 508.3 321.2 m 516.9 321.2 l S Q
+q 0.9 w 716.7 321.2 m 725.2 321.2 l S Q
+q 0.9 w 300.0 379.7 m 725.2 379.7 l S Q
+q 0.9 w 300.0 372.7 m 308.5 372.7 l S Q
+q 0.9 w 508.3 372.7 m 516.9 372.7 l S Q
+q 0.9 w 716.7 372.7 m 725.2 372.7 l S Q
 q 1 w 860 30 300 110 re S Q
 BT /F1 12 Tf 870 118 Td (A-301   REV B) Tj ET
 BT /F1 9 Tf 870 94 Td (SECTION A-A) Tj ET
@@ -51,9 +63,9 @@ xref
 0000000058 00000 n 
 0000000115 00000 n 
 0000000242 00000 n 
-0000001548 00000 n 
+0000002028 00000 n 
 trailer
 << /Size 6 /Root 1 0 R >>
 startxref
-1618
+2098
 %%EOF

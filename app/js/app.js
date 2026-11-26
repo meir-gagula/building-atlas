@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { LAYERS, LAYER_BY_ID, DEFAULT_LODS } from './layers.js';
 import { runChecks, SEVERITY, missingInfo } from './checks.js';
-import { readSchedule, readLevels, readNotes } from './sheetdata.js';
+import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete } from './sheetdata.js';
 import { buildDemoProject, DEMO_VERSION } from './demo.js';
 import * as store from './store.js';
 import { readPlan, renderPage } from './plans.js';
@@ -214,6 +214,7 @@ function renderCardInner() {
       <div><b>מקור:</b> תוכנית ${esc(el.src?.sheet || '—')}${el.src?.rev ? `, גרסה ${esc(el.src.rev)}` : ''}${sheet ? ` (${esc(sheet.title)})` : ''}</div>
       <div><b>ודאות:</b> ${esc(el.src?.conf || 'לא ידוע')}</div>
     </div>
+    ${(() => { const cl = specFor(el, P.spec); return cl.length ? `<div class="rel"><b>מפרט טכני (${esc(P.specSheet || '')})</b>${cl.map(c => `<button class="issue-link" data-clause="${esc(c.num)}"><span dir="ltr">${esc(c.num)}</span> ${esc(c.title)}</button>`).join('')}</div>` : ''; })()}
     ${related.length ? `<div class="rel"><b>התראות על הרכיב (${related.length})</b>${related.map(i => `<button class="issue-link sev-${i.severity}" data-issue="${i.id}">${esc(i.title)}</button>`).join('')}</div>` : ''}
     ${tasks.length ? `<div class="rel"><b>משימות (${tasks.length})</b>${tasks.map(t => `<div class="mini">${esc(KINDS[t.kind])}: ${esc(t.title)}, ${esc(t.status)}</div>`).join('')}</div>` : ''}
     <div class="actions">
@@ -225,6 +226,13 @@ function renderCardInner() {
     </div>`;
   c.querySelector('.x').onclick = () => { selectElement(null); };
   c.querySelectorAll('[data-issue]').forEach(b => b.onclick = () => openIssue(b.dataset.issue));
+  c.querySelectorAll('[data-clause]').forEach(b => b.onclick = () => {
+    const cl = P.spec.find(x => x.num === b.dataset.clause);
+    $('#modalBody').innerHTML = `<div class="mhead"><h3>סעיף <span dir="ltr">${esc(cl.num)}</span></h3><button class="x" aria-label="סגירה">×</button></div>
+      <p class="hint">מתוך ${esc(P.specSheet || 'המפרט')}, עמוד ${cl.page}. הטקסט כפי שנקרא מהקובץ.</p><p class="clause">${esc(cl.text)}</p>`;
+    $('#modalBody .x').onclick = () => $('#modal').close();
+    $('#modal').showModal();
+  });
   c.querySelector('[data-a=hide]').onclick = () => {
     viewer.state.hidden.add(el.id); P.hidden = [...viewer.state.hidden]; persist(); selectElement(null);
   };
@@ -466,7 +474,7 @@ async function renderPlans() {
       document.querySelector('[data-tab=plans]').click();
     }
     const files = [];
-    for (const n of ['A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf']) {
+    for (const n of ['A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf', 'SP-01_specification.pdf']) {
       const blob = await (await fetch('samples/' + n)).blob();
       files.push(new File([blob], n, { type: 'application/pdf' }));
     }
@@ -491,7 +499,7 @@ async function renderPlans() {
     }
     persist(); rerunChecks(); renderPlans();
   }
-  t.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = e => { if (!e.target.closest('[data-build]')) showSheet(P.sheets.find(s => s.id === tr.dataset.sheet)); });
+  t.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = e => { if (!e.target.closest('button')) showSheet(P.sheets.find(s => s.id === tr.dataset.sheet)); });
   t.querySelectorAll('[data-build]').forEach(b => b.onclick = () => reviewSheet(P.sheets.find(s => s.id === b.dataset.build)));
   t.querySelectorAll('[data-read]').forEach(b => b.onclick = () => readSheetData(P.sheets.find(s => s.id === b.dataset.read)));
   const miss = missingInfo(P);
@@ -794,7 +802,7 @@ function rebuildModel() {
   let axes = null;
   for (const s of order) {
     const res = buildElements(s.det, { ...b, sheet: s.no || s.id, rev: s.rev, disc: s.disc, existingAxes: axes,
-      schedule: P.data?.schedule, notes: P.notes, fhSource: P.data?.levelsSource });
+      schedule: P.data?.schedule, notes: P.notes, fhSource: P.data?.levelsSource, section: P.data?.section });
     els = els.concat(res.elements);
     axes ||= res.axes;
   }
@@ -813,7 +821,7 @@ async function readSheetData(sheet) {
   $('#modal').showModal();
   const show = async () => {
     v = await extract(f.blob, page);
-    const sched = readSchedule(v.texts), lv = readLevels(v.texts), nt = readNotes(v.texts);
+    const sched = readSchedule(v.texts), lv = readLevels(v.texts), nt = readNotes(v.texts), sec = readSection(v), specHere = readSpecPage(v.texts);
     const marks = Object.values(sched);
     const fh = lv.steps.length ? lv.steps.slice().sort((a, c) => a - c)[Math.floor(lv.steps.length / 2)] : null;
     const floorsN = lv.floors.length >= 2 ? lv.floors.length - 1 : null;
@@ -836,11 +844,22 @@ async function readSheetData(sheet) {
             : `<p class="muted">לא נמצאו לפחות שני מפלסי קומה (כמו ±0.00 ו-+3.20).${lv.raw.length ? ` נמצאו ${lv.raw.length} ערכים בודדים.` : ''}</p>`}
           ${lv.ceilings.length ? `<p>תקרות: <span dir="ltr">${lv.ceilings.map(fmt).join(', ')}</span></p>` : ''}
         </fieldset>
+        <fieldset class="choice"><legend>חתך: תקרות, קורות ותקרה תלויה</legend>
+          ${sec ? `<p>${[sec.slabTotal ? `תקרה + מילוי: <b>${Math.round(sec.slabTotal * 100)} ס"מ</b>` : '', sec.beamDepth ? `קורה (כולל התקרה): <b>${Math.round(sec.beamDepth * 100)} ס"מ</b>` : '', sec.ceilingH ? `תקרה תלויה בגובה <b>${sec.ceilingH.toFixed(2)} מ'</b> מהרצפה` : ''].filter(Boolean).join(' · ')}</p>
+            <p class="hint">נמדד מקווי החתך, כשהגובה מכויל לפי המפלסים הכתובים בו. ${sec.per.length > 1 && new Set(sec.per.map(p => p.slabTotal)).size > 1 ? 'העובי שונה בין הקומות, והמודל משתמש בערך האמצעי.' : ''}</p>
+            <label class="inline-check"><input type="checkbox" name="section" checked> לעדכן תקרות, קורות ותקרה תלויה</label>`
+            : '<p class="muted">לא נמצאו תקרות בחתך (צריך לפחות שני מפלסים כתובים וקווי תקרה מתחתם).</p>'}
+        </fieldset>
+        <fieldset class="choice"><legend>מפרט טכני</legend>
+          ${specHere.length >= 3 ? `<p>נמצאו ${specHere.length} סעיפים בעמוד הזה (${esc(specHere.slice(0, 3).map(c => c.num).join(', '))}...).</p>
+            <label class="inline-check"><input type="checkbox" name="spec" checked> לקרוא את כל ${v.pages} העמודים כמפרט</label>`
+            : '<p class="muted">לא נמצאו סעיפים ממוספרים (כמו 02.01).</p>'}
+        </fieldset>
         <fieldset class="choice"><legend>הערות כלליות</legend>
-          ${Object.keys(nt).length ? `<p>${Object.entries(nt).map(([k, x]) => `${esc(k)}: <b>${esc(x)}</b>`).join(' · ')}</p><label class="inline-check"><input type="checkbox" name="notes" checked> להשתמש</label>`
+          ${Object.keys(nt).length && specHere.length < 3 ? `<p>${Object.entries(nt).map(([k, x]) => `${esc(k)}: <b>${esc(x)}</b>`).join(' · ')}</p><label class="inline-check"><input type="checkbox" name="notes" checked> להשתמש</label>`
             : '<p class="muted">לא נמצאו סוג בטון או כיסוי.</p>'}
         </fieldset>
-        <div class="actions"><button type="submit" class="accent" ${marks.length || lv.floors.length >= 2 || Object.keys(nt).length ? '' : 'disabled'}>עדכון המודל</button></div>
+        <div class="actions"><button type="submit" class="accent" ${marks.length || lv.floors.length >= 2 || Object.keys(nt).length || sec || specHere.length >= 3 ? '' : 'disabled'}>עדכון המודל</button></div>
       </form>`;
     b.querySelector('.x').onclick = () => $('#modal').close();
     b.querySelector('#dPage').onchange = e => { page = Math.min(v.pages, Math.max(1, +e.target.value || 1)); show(); };
@@ -852,6 +871,23 @@ async function readSheetData(sheet) {
       if (fd.get('sched')) { P.data.schedule = { ...(P.data.schedule || {}), ...sched }; used.push('רשימה'); }
       if (fd.get('levels') && fh) { P.build = { ...(P.build || { slab: 0.2 }), fh, floors: floorsN }; P.data.levelsSource = sheet.no || sheet.title; used.push('מפלסים'); }
       if (fd.get('notes')) { P.notes = { ...(P.notes || {}), ...nt }; P.notesSheet = sheet.no || sheet.title; used.push('הערות'); }
+      if (fd.get('section') && sec) {
+        P.data.section = { slabTotal: sec.slabTotal, beamDepth: sec.beamDepth, ceilingH: sec.ceilingH, source: sheet.no || sheet.title };
+        if (!P.data.levelsSource && sec.floors.length >= 2) {
+          const st = sec.floors.slice(1).map((x, i) => x - sec.floors[i]).sort((a, c) => a - c);
+          P.build = { ...(P.build || {}), fh: +st[Math.floor(st.length / 2)].toFixed(2), floors: sec.floors.length - 1 };
+          P.data.levelsSource = sheet.no || sheet.title;
+        }
+        used.push('חתך');
+      }
+      if (fd.get('spec')) {
+        const all = [];
+        for (let pg = 1; pg <= v.pages; pg++) { const pv = pg === page ? v : await extract(f.blob, pg); all.push(...readSpecPage(pv.texts).map(c => ({ ...c, page: pg }))); }
+        P.spec = all.map(c => ({ num: c.num, title: c.title, text: c.text.slice(0, 1500), page: c.page }));
+        P.specSheet = sheet.no || sheet.title;
+        P.specConcrete = specConcrete(P.spec);
+        used.push(`מפרט (${all.length} סעיפים)`);
+      }
       Object.assign(sheet, { dataRead: used.join(', '), dataPage: page });
       rebuildModel();
       await store.saveProject(P);
