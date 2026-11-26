@@ -2,6 +2,7 @@
 // Reads the real lines and text of the sheet (not a picture of it), finds the scale,
 // grid axes, walls, columns and openings. Everything found is a proposal the user confirms.
 import { pdfjs } from './plans.js';
+import { markTexts } from './sheetdata.js';
 
 const PT_MM = 25.4 / 72; // one PDF point on paper, in mm
 
@@ -201,6 +202,14 @@ export function detect(v, scaleN) {
         kind: near ? 'door' : group[i].th >= 0.2 ? 'window' : 'door', on: true });
     }
   }
+  const marks = markTexts(v.texts);
+  for (const o of openings) {
+    const mid = (o.a + o.b) / 2;
+    const [px, py] = o.vertical ? [o.c, mid] : [mid, o.c];
+    let best = null;
+    for (const t of marks) { const d = Math.hypot(t.x - px, t.y - py) * k; if (d < 2.0 && (!best || d < best.d)) best = { d, t }; }
+    if (best) o.mark = best.t.mark;
+  }
   return { k, axes, walls, columns, openings };
 }
 
@@ -256,7 +265,10 @@ function cleanWalls(walls, texts, k) {
   for (let i = 0; i < walls.length; i++) for (let j = i + 1; j < walls.length; j++) {
     if (!walls[i].on || !walls[j].on) continue;
     const p = boxes[i], q = boxes[j];
-    if (p.x0 < q.x1 && p.x1 > q.x0 && p.y0 < q.y1 && p.y1 > q.y0) group[root(i)] = root(j);
+    if (p.x0 < q.x1 && p.x1 > q.x0 && p.y0 < q.y1 && p.y1 > q.y0) { group[root(i)] = root(j); continue; }
+    // two pieces of the same wall line with an opening between them (up to 3.2 m) belong together
+    const a = walls[i], b = walls[j];
+    if (a.vertical === b.vertical && Math.abs(a.c - b.c) * k < 0.1 && (Math.max(a.a, b.a) - Math.min(a.b, b.b)) * k <= 3.2) group[root(i)] = root(j);
   }
   const len = {};
   walls.forEach((w, i) => { if (w.on) len[root(i)] = (len[root(i)] || 0) + (w.b - w.a); });
@@ -268,6 +280,11 @@ function cleanWalls(walls, texts, k) {
 export function buildElements(det, opts) {
   const { k } = det;
   const { floors, fh, slab, sheet, rev, disc, existingAxes } = opts;
+  const schedule = opts.schedule || {}, notes = opts.notes || {};
+  const fhKnown = opts.fhSource || null; // e.g. 'חתך A-301' when floor heights were read from a section
+  // Every value is either read (no mark), inferred (how), or estimated (why + what is needed to know).
+  const estH = fhKnown ? null : `גובה הקומה לא נמצא בגיליונות שהועלו, לכן הונח ${fh.toFixed(2)} מ'. כדי לדעת: חתך או חזית עם מפלסים`;
+  const infH = fhKnown ? `לפי מפלסים ב${fhKnown}` : null;
   // origin: first axes if any, else the walls' corner
   let ox, oy;
   if (det.axes.x.length && det.axes.z.length) { ox = det.axes.x[0].pos; oy = det.axes.z[0].pos; }
@@ -303,7 +320,9 @@ export function buildElements(det, opts) {
       els.push({ id: id(), shape: 'box', layer: arch ? 'walls' : 'structure', lod: arch ? (ext ? 1 : 2) : 3, level: i, type: arch ? 'wall' : 'core_wall',
         name: `${arch ? (ext ? 'קיר חוץ' : 'קיר פנים') : 'קיר בטון'} ${Math.round(len * 100) / 100} מ', ${lvName(i)}`,
         c: w.vertical ? [c, base + h / 2, (a + b) / 2] : [(a + b) / 2, base + h / 2, c], s: w.vertical ? [w.th, h, len] : [len, h, w.th],
-        props: { 'עובי': `${Math.round(w.th * 100)} ס"מ`, 'אורך': `${Math.round(len * 100) / 100} מ'`, 'סוג': arch ? (ext ? 'בלוק 20-25 (משוער לפי עובי)' : 'בלוק 10 (משוער לפי עובי)') : 'בטון' }, src });
+        props: { 'עובי': `${Math.round(w.th * 100)} ס"מ`, 'אורך': `${Math.round(len * 100) / 100} מ'`, 'גובה': `${h.toFixed(2)} מ'`, 'סוג': arch ? (ext ? 'בלוק 20-25' : 'בלוק 10') : 'בטון' }, src,
+        est: { ...(estH ? { 'גובה': estH } : {}), ...(arch ? { 'סוג': 'סוג הבלוק נקבע לפי עובי הקיר בלבד. כדי לדעת: מקרא חומרים או מפרט' } : {}) },
+        inferred: infH ? { 'גובה': infH } : {} });
       if (w.vertical) { bx0 = Math.min(bx0, c); bx1 = Math.max(bx1, c); bz0 = Math.min(bz0, a); bz1 = Math.max(bz1, b); }
       else { bx0 = Math.min(bx0, a); bx1 = Math.max(bx1, b); bz0 = Math.min(bz0, c); bz1 = Math.max(bz1, c); }
     }
@@ -312,16 +331,30 @@ export function buildElements(det, opts) {
       const grid = gridOf(x, z, det.axes);
       els.push({ id: id(), shape: 'box', layer: arch ? 'walls' : 'structure', lod: 1, level: i, type: arch ? 'arch_column' : 'column', wire: arch || undefined, grid,
         name: `עמוד ${grid || ''}${arch ? ' לפי אדריכלות' : ''}, ${lvName(i)}`.replace('  ', ' '),
-        c: [x, base + h / 2, z], s: [w, h, d], props: { 'חתך': `${Math.round(w * 100)}/${Math.round(d * 100)} ס"מ`, 'מיקום': `x=${x.toFixed(2)}, z=${z.toFixed(2)}` }, src });
+        c: [x, base + h / 2, z], s: [w, h, d], src,
+        props: { 'חתך': `${Math.round(w * 100)}/${Math.round(d * 100)} ס"מ`, 'מיקום': `x=${x.toFixed(2)}, z=${z.toFixed(2)}`, ...(!arch ? { 'בטון': notes['בטון עמודים'] || 'לא ידוע' } : {}) },
+        est: { ...(estH ? { 'גובה': estH } : {}), ...(!arch && !notes['בטון עמודים'] ? { 'בטון': 'סוג הבטון לא נמצא. כדי לדעת: הערות כלליות לקונסטרוקציה' } : {}) },
+        inferred: { ...(infH ? { 'גובה': infH } : {}), ...(!arch && notes['בטון עמודים'] ? { 'בטון': 'לפי ההערות הכלליות' } : {}) } });
       bx0 = Math.min(bx0, x - w / 2); bx1 = Math.max(bx1, x + w / 2); bz0 = Math.min(bz0, z - d / 2); bz1 = Math.max(bz1, z + d / 2);
     }
     for (const o of det.openings.filter(o => o.on)) {
       const a = (o.vertical ? Z : X)(o.a), b = (o.vertical ? Z : X)(o.b), c = (o.vertical ? X : Z)(o.c), w = b - a;
-      const door = o.kind === 'door', sill = door ? 0 : 0.9, oh = door ? 2.1 : 1.4, cy = base + sill + oh / 2;
-      els.push({ id: id(), shape: 'box', layer: 'walls', lod: 3, level: i, type: o.kind, w, sill, oh, name: `${door ? 'דלת' : 'חלון'} ${Math.round(w * 100)} ס"מ, ${lvName(i)}`,
+      const row = o.mark && schedule[o.mark];
+      const door = row ? /^[Dד]/i.test(o.mark) : o.kind === 'door';
+      const sill = row?.sill != null ? row.sill : door ? 0 : 0.9;
+      const oh = Math.min(row?.height || (door ? 2.1 : 1.4), fh - slab - sill - 0.05);
+      const cy = base + sill + oh / 2;
+      const why = o.mark ? `הסימון ${o.mark} לא נמצא ברשימת הדלתות והחלונות שהועלתה` : 'לא נמצא סימון (כמו W1 או D3) ליד הפתח, ולכן אי אפשר לקשר אותו לרשימה';
+      const need = 'כדי לדעת: רשימת דלתות וחלונות, וסימון הפתח בתוכנית';
+      const est = {}, inferred = {};
+      if (!row?.height) est['גובה'] = `${why}. הונח ${Math.round(oh * 100)} ס"מ. ${need}`; else inferred['גובה'] = `מרשימת הדלתות והחלונות (${o.mark})`;
+      if (!door) { if (row?.sill == null) est['גובה אדן'] = `${why}. הונח ${Math.round(sill * 100)} ס"מ. ${need}`; else inferred['גובה אדן'] = `מרשימת הדלתות והחלונות (${o.mark})`; }
+      els.push({ id: id(), shape: 'box', layer: 'walls', lod: 3, level: i, type: door ? 'door' : 'window', w, sill, oh, mark: o.mark, schedW: row?.width || null,
+        name: `${door ? 'דלת' : 'חלון'} ${o.mark ? o.mark + ' ' : ''}${Math.round(w * 100)} ס"מ, ${lvName(i)}`,
         c: o.vertical ? [c, cy, (a + b) / 2] : [(a + b) / 2, cy, c], s: o.vertical ? [0.06, oh, w] : [w, oh, 0.06],
-        props: { 'רוחב': `${Math.round(w * 100)} ס"מ`, 'גובה': `${oh * 100} ס"מ (משוער, לא מופיע בתוכנית)`, ...(door ? {} : { 'גובה אדן': '90 ס"מ (משוער)' }) },
-        src: { ...src, conf: 'נמוכה: הפתח זוהה, הגובה משוער' } });
+        props: { 'רוחב': `${Math.round(w * 100)} ס"מ`, 'גובה': `${Math.round(oh * 100)} ס"מ`, ...(door ? {} : { 'גובה אדן': `${Math.round(sill * 100)} ס"מ` }),
+          ...(row?.type ? { 'סוג': row.type } : {}), ...(row?.fire ? { 'עמידות אש': row.fire } : {}), ...(o.mark ? { 'סימון': o.mark } : {}) },
+        est, inferred, src: { ...src, conf: row ? 'בינונית: רוחב מהתוכנית, גובה מהרשימה' : 'נמוכה: הפתח זוהה, הגובה משוער' } });
       // wall above and below the opening, so the wall is closed around it
       const hh = (fh - slab);
       const wallBit = (y0, y1, nm) => els.push({ id: id(), shape: 'box', layer: 'walls', lod: o.th >= 0.2 ? 1 : 2, level: i, type: 'wall', name: `${nm}, ${lvName(i)}`,
@@ -335,7 +368,10 @@ export function buildElements(det, opts) {
     for (let i = 0; i <= floors; i++) {
       els.push({ id: id(), shape: 'box', layer: 'structure', lod: 1, level: i, type: 'slab', name: i === 0 ? 'רצפה' : i === floors ? 'תקרת גג' : `תקרה מעל ${lvName(i - 1)}`,
         c: [(bx0 + bx1) / 2, i * fh - slab / 2, (bz0 + bz1) / 2], s: [bx1 - bx0 + 0.1, slab, bz1 - bz0 + 0.1],
-        props: { 'עובי': `${Math.round(slab * 100)} ס"מ (משוער)`, 'גבולות': 'לפי קווי החוץ של הקירות' }, src: { ...src, conf: 'נמוכה: הוסק מהיקף הקירות' } });
+        props: { 'עובי': `${Math.round(slab * 100)} ס"מ`, 'גבולות': 'לפי קווי החוץ של הקירות', 'בטון': notes['בטון תקרות'] || 'לא ידוע' },
+        est: { 'עובי': `עובי התקרה לא נקרא מהגיליונות, הונח ${Math.round(slab * 100)} ס"מ. כדי לדעת: חתך או תוכנית תקרות`, ...(notes['בטון תקרות'] ? {} : { 'בטון': 'כדי לדעת: הערות כלליות לקונסטרוקציה' }), ...(estH && i > 0 ? { 'מפלס': estH } : {}) },
+        inferred: { 'גבולות': 'מהיקף הקירות שזוהו', ...(notes['בטון תקרות'] ? { 'בטון': 'לפי ההערות הכלליות' } : {}), ...(infH && i > 0 ? { 'מפלס': infH } : {}) },
+        src: { ...src, conf: 'נמוכה: הוסק מהיקף הקירות' } });
     }
   }
   const axesOut = existingAxes || { x: det.axes.x.map(a => [a.name, X(a.pos)]), z: det.axes.z.map(a => [a.name, Z(a.pos)]) };

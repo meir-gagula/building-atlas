@@ -327,7 +327,7 @@ export class Viewer {
         if (mat.emissive) mat.emissive.copy(u.emis);
         let op = u.op;
         if (highlight && !isolate) {
-          if (highlight.has(id)) { mat.color.copy(ISSUE); if (mat.emissive) mat.emissive.copy(ISSUE).multiplyScalar(0.35); op = 1; mat.map = null; u.curFlat = 'hl'; }
+          if (highlight.has(id)) { const hc = this.state.hlColor ? new THREE.Color(this.state.hlColor) : ISSUE; mat.color.copy(hc); if (mat.emissive) mat.emissive.copy(hc).multiplyScalar(0.35); op = 1; mat.map = null; u.curFlat = 'hl'; }
           else op = Math.min(op, 0.12);
         }
         if (selected === id) { mat.color.copy(SELECT); if (mat.emissive) mat.emissive.copy(SELECT).multiplyScalar(0.3); op = 1; }

@@ -1,6 +1,7 @@
 import { Viewer } from './viewer.js';
 import { LAYERS, LAYER_BY_ID, DEFAULT_LODS } from './layers.js';
-import { runChecks, SEVERITY } from './checks.js';
+import { runChecks, SEVERITY, missingInfo } from './checks.js';
+import { readSchedule, readLevels, readNotes } from './sheetdata.js';
 import { buildDemoProject, DEMO_VERSION } from './demo.js';
 import * as store from './store.js';
 import { readPlan, renderPage } from './plans.js';
@@ -158,6 +159,14 @@ $('#lookBtn').addEventListener('click', e => {
   e.currentTarget.setAttribute('aria-pressed', disc);
   e.currentTarget.textContent = disc ? 'מראה אמיתי' : 'צבע לפי מקצוע';
 });
+$('#estBtn').addEventListener('click', e => {
+  const on = !viewer.state.estMode;
+  // only estimated dimensions (heights, sills, thicknesses) - those are what the checks depend on
+  const set = new Set(P.elements.filter(x => x.est && Object.keys(x.est).some(k => /גובה|אדן|עובי|מפלס/.test(k))).map(x => x.id));
+  viewer.set({ estMode: on, highlight: on ? set : null, hlColor: on ? '#e0a100' : null });
+  e.currentTarget.setAttribute('aria-pressed', on);
+  e.currentTarget.textContent = on ? 'להסתיר משוער' : 'מה משוער';
+});
 $('#restoreAll').addEventListener('click', () => {
   P.hidden = []; viewer.state.hidden = new Set(); activeIssue = null;
   viewer.set({ isolate: null, highlight: null });
@@ -196,7 +205,11 @@ function renderCardInner() {
     <button class="x" aria-label="סגירה">×</button>
     <div class="ctype"><span class="sw" style="background:${L.color}"></span>${esc(L.name)}${lvl ? ', ' + esc(lvl.name) : ''}</div>
     <h3>${esc(el.name)}</h3>
-    <table class="props">${Object.entries(el.props || {}).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>
+    <table class="props">${Object.entries(el.props || {}).map(([k, v]) => {
+      const est = el.est?.[k], inf = el.inferred?.[k], tracked = el.est || el.inferred;
+      const tag = est ? '<span class="cert est">משוער</span>' : inf ? '<span class="cert inf">הוסק</span>' : tracked ? '<span class="cert read">נקרא</span>' : '';
+      return `<tr><th>${esc(k)}</th><td>${esc(v)} ${tag}${est ? `<div class="why">${esc(est)}</div>` : inf ? `<div class="why">${esc(inf)}</div>` : ''}</td></tr>`;
+    }).join('')}</table>
     <div class="source">
       <div><b>מקור:</b> תוכנית ${esc(el.src?.sheet || '—')}${el.src?.rev ? `, גרסה ${esc(el.src.rev)}` : ''}${sheet ? ` (${esc(sheet.title)})` : ''}</div>
       <div><b>ודאות:</b> ${esc(el.src?.conf || 'לא ידוע')}</div>
@@ -231,7 +244,7 @@ function renderIssues() {
     <div class="row"><button id="prepour">רשימת בדיקה לפני יציקה</button></div>
     <p class="hint">כל התראה היא "לבדיקה", לא קביעה שמשהו תקין או לא תקין. האחריות נשארת אצל המתכננים.</p>
     ${groups.map(([s, l]) => `<h4 class="sevh sev-${s}">${SEVERITY[s].label} (${l.length})</h4>
-      <ul class="issues">${l.map(i => `<li><button data-issue="${i.id}" class="${activeIssue === i.id ? 'on' : ''}">${esc(i.title)}<small>${esc(i.who)}</small></button></li>`).join('')}</ul>`).join('')}
+      <ul class="issues">${l.map(i => `<li><button data-issue="${i.id}" class="${activeIssue === i.id ? 'on' : ''}">${esc(i.title)}<small>${esc(i.who)}${i.assumed ? ' <span class="cert est">תלוי בהנחה</span>' : ''}</small></button></li>`).join('')}</ul>`).join('')}
     ${!open.length ? '<p class="muted">אין התראות פתוחות.</p>' : ''}
     ${dism.length ? `<details><summary>סומנו כלא בעיה (${dism.length})</summary><ul class="issues">${dism.map(i => `<li><button data-issue="${i.id}">${esc(i.title)}<small>${esc(P.dismissed[issueKey(i)])}</small></button></li>`).join('')}</ul></details>` : ''}`;
   t.querySelectorAll('[data-issue]').forEach(b => b.onclick = () => openIssue(b.dataset.issue));
@@ -241,7 +254,7 @@ function renderIssues() {
 function openIssue(id) {
   const i = issues.find(x => x.id === id);
   activeIssue = id; selected = null;
-  viewer.set({ highlight: new Set(i.elements), isolate: null, selected: null });
+  viewer.set({ highlight: new Set(i.elements), isolate: null, selected: null, hlColor: null, estMode: false });
   viewer.focus(i.elements.slice(0, 30));
   renderIssues(); renderCard();
 }
@@ -253,6 +266,7 @@ function renderIssueCard(i) {
     <button class="x" aria-label="סגירה">×</button>
     <div class="ctype sev-${i.severity}">${SEVERITY[i.severity].label}</div>
     <h3>${esc(i.title)}</h3>
+    ${i.assumed ? `<p class="assumed"><span class="cert est">תלוי בהנחה</span> ההתראה נשענת על ערך משוער: ${esc(i.assumed)}</p>` : ''}
     <p>${esc(i.detail)}</p>
     <p><b>מה לעשות:</b> ${esc(i.action)}</p>
     <p><b>מול מי:</b> ${esc(i.who)}, <b>תוכניות:</b> ${[...new Set(i.sheets)].map(s => `<span dir="ltr">${esc(s)}</span>`).join(', ')}</p>
@@ -436,11 +450,12 @@ async function renderPlans() {
       <button id="trySamples" class="ghost">לנסות עם תוכניות לדוגמה</button></div>
     <p class="hint">התוכניות נשמרות ונקראות רק במכשיר הזה. התוכנה מזהה מספר גיליון, מקצוע וגרסה. "בניית מודל" קוראת את קווי השרטוט ומציעה קירות, עמודים, פתחים וצירים, ואתה מאשר לפני הבנייה. עובד על PDF שיוצא מתוכנת שרטוט, לא על סריקה.</p>
     <div id="pdfStatus"></div>
+    <div id="missing" class="missing"></div>
     <table class="sheets"><thead><tr><th>גיליון</th><th>שם</th><th>מקצוע</th><th>גרסה</th><th>מצב</th><th></th></tr></thead><tbody>
     ${Object.values(byNo).flatMap(group => group.map(s => {
       const latest = group.every(o => o === s || (o.date || '') <= (s.date || ''));
       const state = s.notApplied ? '<span class="tag warn">גרסה חדשה, לא במודל</span>' : s.uploaded ? (s.applied ? '<span class="tag">במודל</span>' : '<span class="tag">הועלה</span>') : latest ? '<span class="tag">במודל</span>' : '<span class="tag old">ישנה</span>';
-      return `<tr data-sheet="${s.id}" class="${s.fileId ? 'clickable' : ''}"><td dir="ltr">${esc(s.no || '?')}</td><td>${esc(s.title || s.fileName)}${s.scanned ? ' <span class="tag warn">סרוק</span>' : ''}</td><td>${esc(s.disc || '?')}</td><td>${esc(s.rev || '?')}</td><td>${state}</td><td>${s.fileId && !s.scanned ? `<button class="ghost mini-btn" data-build="${s.id}">בניית מודל</button>` : ''}</td></tr>`;
+      return `<tr data-sheet="${s.id}" class="${s.fileId ? 'clickable' : ''}"><td dir="ltr">${esc(s.no || '?')}</td><td>${esc(s.title || s.fileName)}${s.scanned ? ' <span class="tag warn">סרוק</span>' : ''}</td><td>${esc(s.disc || '?')}</td><td>${esc(s.rev || '?')}</td><td>${state}</td><td>${s.fileId && !s.scanned ? `<button class="ghost mini-btn" data-build="${s.id}">בניית מודל</button> <button class="ghost mini-btn" data-read="${s.id}" title="רשימת דלתות וחלונות, מפלסים, הערות כלליות">קריאת נתונים</button>${s.dataRead ? `<div class="mini">נקרא: ${esc(s.dataRead)}</div>` : ''}` : ''}</td></tr>`;
     })).join('')}</tbody></table>`;
   t.querySelector('#pdfIn').onchange = e => addPlanFiles([...e.target.files]);
   t.querySelector('#trySamples').onclick = async () => {
@@ -451,7 +466,7 @@ async function renderPlans() {
       document.querySelector('[data-tab=plans]').click();
     }
     const files = [];
-    for (const n of ['A-101_typical_floor.pdf', 'S-201_columns.pdf']) {
+    for (const n of ['A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf']) {
       const blob = await (await fetch('samples/' + n)).blob();
       files.push(new File([blob], n, { type: 'application/pdf' }));
     }
@@ -478,6 +493,10 @@ async function renderPlans() {
   }
   t.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = e => { if (!e.target.closest('[data-build]')) showSheet(P.sheets.find(s => s.id === tr.dataset.sheet)); });
   t.querySelectorAll('[data-build]').forEach(b => b.onclick = () => reviewSheet(P.sheets.find(s => s.id === b.dataset.build)));
+  t.querySelectorAll('[data-read]').forEach(b => b.onclick = () => readSheetData(P.sheets.find(s => s.id === b.dataset.read)));
+  const miss = missingInfo(P);
+  const mbox = t.querySelector('#missing');
+  if (mbox) mbox.innerHTML = miss.length ? `<h4>מה חסר כדי לדעת</h4><ul>${miss.map(m => `<li><b>${esc(m.title)}</b>${m.count ? ` (${m.count} רכיבים)` : ''}<div>להעלות: ${esc(m.need)}</div><div class="muted">משפיע על: ${esc(m.impact)}</div></li>`).join('')}</ul>` : '';
 }
 
 // ---------------- build a model from a plan ----------------
@@ -612,11 +631,10 @@ async function reviewSheet(sheet) {
     }
     const target = P.sheets.find(s => s.id === sheet.id) || sheet;
     const key = target.no || target.id;
-    const res = buildElements(det, { floors, fh, slab, sheet: key, rev: target.rev, disc, existingAxes: existing });
-    P.elements = P.elements.filter(el => el.src?.sheet !== key).concat(res.elements);
-    P.axes = res.axes;
-    P.levels = Array.from({ length: floors + 1 }, (_, i) => ({ i, name: i === 0 ? 'קומת קרקע' : i === floors ? 'גג' : `קומה ${i}`, elev: i * fh }));
-    Object.assign(target, { applied: true, disc, scale: scaleN, buildPage: page, crop });
+    Object.assign(target, { applied: true, disc, scale: scaleN, buildPage: page, crop, det: JSON.parse(JSON.stringify(det)) });
+    const keepFh = P.data?.levelsSource && P.build;
+    P.build = keepFh ? { ...P.build, slab } : { floors, fh, slab };
+    rebuildModel();
     await store.saveProject(P);
     $('#modal').close();
     lods = { ...lods, walls: 3, structure: Math.max(lods.structure || 0, 1), site: 0, foundation: 0 };
@@ -763,5 +781,86 @@ function settingsForm() {
   $('#modal').showModal();
 }
 $('#typeBtn').addEventListener('click', settingsForm);
+
+
+// ---------------- rebuild the model from every plan sheet + the data read from other sheets ----------------
+function rebuildModel() {
+  const built = P.sheets.filter(s => s.applied && s.det);
+  if (!built.length) return;
+  const order = [...built.filter(s => s.disc !== 'קונסטרוקציה'), ...built.filter(s => s.disc === 'קונסטרוקציה')];
+  const b = P.build || { floors: 1, fh: 3, slab: 0.2 };
+  const keys = new Set(order.map(s => s.no || s.id));
+  let els = P.elements.filter(e => !keys.has(e.src?.sheet));
+  let axes = null;
+  for (const s of order) {
+    const res = buildElements(s.det, { ...b, sheet: s.no || s.id, rev: s.rev, disc: s.disc, existingAxes: axes,
+      schedule: P.data?.schedule, notes: P.notes, fhSource: P.data?.levelsSource });
+    els = els.concat(res.elements);
+    axes ||= res.axes;
+  }
+  P.elements = els;
+  P.axes = axes || P.axes;
+  P.levels = Array.from({ length: b.floors + 1 }, (_, i) => ({ i, name: i === 0 ? 'קומת קרקע' : i === b.floors ? 'גג' : `קומה ${i}`, elev: i * b.fh }));
+}
+
+async function readSheetData(sheet) {
+  const f = await store.getFile(sheet.fileId);
+  if (!f) return;
+  const b = $('#modalBody');
+  let page = 1, v;
+  b.innerHTML = `<div class="mhead"><h3>קריאת נתונים מ${esc(sheet.no || sheet.title)}</h3><button class="x" aria-label="סגירה">×</button></div><p class="hint">קורא...</p>`;
+  b.querySelector('.x').onclick = () => $('#modal').close();
+  $('#modal').showModal();
+  const show = async () => {
+    v = await extract(f.blob, page);
+    const sched = readSchedule(v.texts), lv = readLevels(v.texts), nt = readNotes(v.texts);
+    const marks = Object.values(sched);
+    const fh = lv.steps.length ? lv.steps.slice().sort((a, c) => a - c)[Math.floor(lv.steps.length / 2)] : null;
+    const floorsN = lv.floors.length >= 2 ? lv.floors.length - 1 : null;
+    const fmt = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}`;
+    b.innerHTML = `
+      <div class="mhead"><h3>קריאת נתונים מ${esc(sheet.no || sheet.title)}</h3><button class="x" aria-label="סגירה">×</button></div>
+      <p class="hint">התוכנה מחפשת בגיליון שלוש דברים: רשימת דלתות וחלונות, מפלסים בחתך או בחזית, והערות כלליות. כל מספר כאן נקרא ישירות מהטקסט שבגיליון.</p>
+      <div class="row"><label>עמוד <input id="dPage" type="number" min="1" max="${v.pages}" value="${page}" style="width:80px"></label><span class="muted">מתוך ${v.pages}</span></div>
+      <form id="df" class="form">
+        <fieldset class="choice"><legend>רשימת דלתות וחלונות</legend>
+          ${marks.length ? `<label class="inline-check"><input type="checkbox" name="sched" checked> להשתמש ב-${marks.length} שורות</label>
+            <table class="sheets"><thead><tr><th>סימון</th><th>רוחב</th><th>גובה</th><th>אדן</th><th>סוג</th></tr></thead><tbody>
+            ${marks.slice(0, 30).map(r => `<tr><td dir="ltr">${esc(r.mark)}</td><td>${r.width ? Math.round(r.width * 100) : '—'}</td><td>${r.height ? Math.round(r.height * 100) : '—'}</td><td>${r.sill != null ? Math.round(r.sill * 100) : '—'}</td><td>${esc(r.type || '')}</td></tr>`).join('')}</tbody></table>`
+            : '<p class="muted">לא נמצאה טבלה עם כותרות כמו סימון / רוחב / גובה.</p>'}
+        </fieldset>
+        <fieldset class="choice"><legend>מפלסים</legend>
+          ${lv.floors.length >= 2 ? `<p>נמצאו מפלסי קומות: <span dir="ltr">${lv.floors.map(fmt).join(', ')}</span>. גובה קומה: <b>${fh.toFixed(2)} מ'</b>, ${floorsN} קומות${lv.roof.length ? `, גג/מעקה ב-<span dir="ltr">${lv.roof.map(fmt).join(', ')}</span>` : ''}.</p>
+            ${new Set(lv.steps).size > 1 ? `<p class="warn-text">גובה הקומות לא אחיד (${lv.steps.join(', ')}). המודל ישתמש בגובה האמצעי, ויש לבדוק.</p>` : ''}
+            <label class="inline-check"><input type="checkbox" name="levels" checked> לעדכן גובה ומספר קומות</label>`
+            : `<p class="muted">לא נמצאו לפחות שני מפלסי קומה (כמו ±0.00 ו-+3.20).${lv.raw.length ? ` נמצאו ${lv.raw.length} ערכים בודדים.` : ''}</p>`}
+          ${lv.ceilings.length ? `<p>תקרות: <span dir="ltr">${lv.ceilings.map(fmt).join(', ')}</span></p>` : ''}
+        </fieldset>
+        <fieldset class="choice"><legend>הערות כלליות</legend>
+          ${Object.keys(nt).length ? `<p>${Object.entries(nt).map(([k, x]) => `${esc(k)}: <b>${esc(x)}</b>`).join(' · ')}</p><label class="inline-check"><input type="checkbox" name="notes" checked> להשתמש</label>`
+            : '<p class="muted">לא נמצאו סוג בטון או כיסוי.</p>'}
+        </fieldset>
+        <div class="actions"><button type="submit" class="accent" ${marks.length || lv.floors.length >= 2 || Object.keys(nt).length ? '' : 'disabled'}>עדכון המודל</button></div>
+      </form>`;
+    b.querySelector('.x').onclick = () => $('#modal').close();
+    b.querySelector('#dPage').onchange = e => { page = Math.min(v.pages, Math.max(1, +e.target.value || 1)); show(); };
+    b.querySelector('#df').onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      P.data ||= {};
+      const used = [];
+      if (fd.get('sched')) { P.data.schedule = { ...(P.data.schedule || {}), ...sched }; used.push('רשימה'); }
+      if (fd.get('levels') && fh) { P.build = { ...(P.build || { slab: 0.2 }), fh, floors: floorsN }; P.data.levelsSource = sheet.no || sheet.title; used.push('מפלסים'); }
+      if (fd.get('notes')) { P.notes = { ...(P.notes || {}), ...nt }; P.notesSheet = sheet.no || sheet.title; used.push('הערות'); }
+      Object.assign(sheet, { dataRead: used.join(', '), dataPage: page });
+      rebuildModel();
+      await store.saveProject(P);
+      $('#modal').close();
+      await loadProject(P.id);
+      document.querySelector('[data-tab=plans]').click();
+    };
+  };
+  try { await show(); } catch (err) { b.querySelector('.hint').textContent = 'לא הצלחתי לקרוא: ' + err.message; }
+}
 
 boot();

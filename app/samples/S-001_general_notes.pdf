@@ -1,0 +1,42 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 632 >>
+stream
+BT /F1 11 Tf 100.00 760.00 Td (GENERAL NOTES) Tj ET
+BT /F1 10 Tf 100.00 736.00 Td (1. CONCRETE FOR COLUMNS: B-40) Tj ET
+BT /F1 10 Tf 100.00 712.00 Td (2. CONCRETE FOR SLABS AND BEAMS: B-30) Tj ET
+BT /F1 10 Tf 100.00 688.00 Td (3. CONCRETE FOR FOUNDATIONS: B-30) Tj ET
+BT /F1 10 Tf 100.00 664.00 Td (4. CONCRETE COVER 30 mm) Tj ET
+BT /F1 10 Tf 100.00 640.00 Td (5. ALL DIMENSIONS IN CM) Tj ET
+q 1 w 860 30 300 110 re S Q
+BT /F1 12 Tf 870 118 Td (S-001   REV A) Tj ET
+BT /F1 9 Tf 870 94 Td (GENERAL NOTES) Tj ET
+BT /F1 9 Tf 870 70 Td (STRUCTURAL   SCALE 1:100) Tj ET
+BT /F1 9 Tf 870 46 Td (SAMPLE PROJECT - NOT FOR CONSTRUCTION) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000242 00000 n 
+0000000925 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+995
+%%EOF

@@ -1,0 +1,59 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1254 >>
+stream
+q 1.2 w 300.0 230.0 m 725.2 230.0 l S Q
+BT /F1 10 Tf 745.20 227.00 Td (±0.00) Tj ET
+BT /F1 9 Tf 795.20 227.00 Td (FIN. FLOOR) Tj ET
+q 1.2 w 300.0 281.4 m 725.2 281.4 l S Q
+BT /F1 10 Tf 745.20 278.45 Td (+3.30) Tj ET
+BT /F1 9 Tf 795.20 278.45 Td (FIN. FLOOR) Tj ET
+q 1.2 w 300.0 332.9 m 725.2 332.9 l S Q
+BT /F1 10 Tf 745.20 329.90 Td (+6.60) Tj ET
+BT /F1 9 Tf 795.20 329.90 Td (FIN. FLOOR) Tj ET
+q 1.2 w 300.0 384.3 m 725.2 384.3 l S Q
+BT /F1 10 Tf 745.20 381.35 Td (+9.90) Tj ET
+BT /F1 9 Tf 795.20 381.35 Td (ROOF) Tj ET
+BT /F1 10 Tf 745.20 398.50 Td (+11.00) Tj ET
+BT /F1 9 Tf 795.20 398.50 Td (PARAPET) Tj ET
+q 0.4 w [4 3] 0 d 300.0 272.1 m 725.2 272.1 l S Q
+BT /F1 9 Tf 240.00 269.09 Td (+2.70) Tj ET
+BT /F1 9 Tf 190.00 269.09 Td (CLG) Tj ET
+q 0.4 w [4 3] 0 d 300.0 323.5 m 725.2 323.5 l S Q
+BT /F1 9 Tf 240.00 320.54 Td (+6.00) Tj ET
+BT /F1 9 Tf 190.00 320.54 Td (CLG) Tj ET
+q 0.4 w [4 3] 0 d 300.0 375.0 m 725.2 375.0 l S Q
+BT /F1 9 Tf 240.00 371.99 Td (+9.30) Tj ET
+BT /F1 9 Tf 190.00 371.99 Td (CLG) Tj ET
+q 1 w 860 30 300 110 re S Q
+BT /F1 12 Tf 870 118 Td (A-301   REV B) Tj ET
+BT /F1 9 Tf 870 94 Td (SECTION A-A) Tj ET
+BT /F1 9 Tf 870 70 Td (ARCHITECTURE   SCALE 1:100) Tj ET
+BT /F1 9 Tf 870 46 Td (SAMPLE PROJECT - NOT FOR CONSTRUCTION) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000242 00000 n 
+0000001548 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1618
+%%EOF

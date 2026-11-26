@@ -127,8 +127,67 @@ a.wall('x', 4.5, 0.2, 7.3, 0.1, [(3.0, 0.9, 'door')])
 a.wall('x', 4.5, 7.7, 14.8, 0.1, [(11.5, 0.9, 'door')])
 a.wall('z', 10.5, 0.125, 4.45, 0.1, [(2.0, 0.8, 'door')])
 a.wall('z', 4.0, 4.55, 8.875, 0.1, [(6.0, 0.8, 'door')])
+# opening marks, written next to each opening (they link the plan to the schedule)
+for k in range(2):
+    mid = (AX[k][1] + AX[k + 1][1]) / 2
+    a.text(mid - 0.25, -0.9, 'W1', 9)
+    a.text(mid - 1.75, 9.55, 'W2', 9)
+    a.text(mid + 1.35, 9.55, 'W3', 9)
+for x, dx in ((0.0, -1.1), (15.0, 0.45)):
+    for k in range(2):
+        zc = (AZ[k][1] + AZ[k + 1][1]) / 2
+        a.text(x + dx, zc - 0.1, 'W4', 9)
+a.text(2.75, 3.85, 'D1', 9)
+a.text(11.25, 3.85, 'D1', 9)
+a.text(9.75, 1.9, 'D2', 9)
+a.text(3.25, 5.9, 'D2', 9)
 a.title('A-101', 'TYPICAL FLOOR PLAN', 'ARCHITECTURE', 'B')
 write_pdf(os.path.join(here, 'A-101_typical_floor.pdf'), a)
+
+# ---- door and window schedule (W4 is 140 here but 120 on the plan, on purpose) ----
+d = Page()
+d.text(100, 760, 'DOOR AND WINDOW SCHEDULE', 14, raw=True)
+cols = [100, 200, 300, 400, 500]
+for x, h in zip(cols, ['MARK', 'WIDTH', 'HEIGHT', 'SILL', 'TYPE']):
+    d.text(x, 720, h, 10, raw=True)
+rows = [('W1', '160', '150', '90', 'ALUMINIUM WINDOW'), ('W2', '120', '150', '90', 'ALUMINIUM WINDOW'),
+        ('W3', '220', '230', '0', 'SLIDING DOOR'), ('W4', '140', '150', '90', 'ALUMINIUM WINDOW'),
+        ('D1', '90', '210', '-', 'WOOD DOOR'), ('D2', '80', '210', '-', 'WOOD DOOR')]
+for i, r in enumerate(rows):
+    y = 695 - i * 22
+    for x, val in zip(cols, r):
+        d.text(x, y, val, 10, raw=True)
+    d.ops.append(f"q 0.4 w 95 {y - 7} m 700 {y - 7} l S Q")
+d.ops.append("q 0.8 w 95 712 m 700 712 l S Q")
+d.text(100, 520, 'ALL DIMENSIONS IN CM', 9, raw=True)
+d.title('A-501', 'DOOR AND WINDOW SCHEDULE', 'ARCHITECTURE', 'B')
+write_pdf(os.path.join(here, 'A-501_door_window_schedule.pdf'), d)
+
+# ---- section with levels: floors are 3.30 m apart ----
+c = Page()
+x0, x1 = 300, 300 + 15 * K
+for i, lv in enumerate([0.0, 3.3, 6.6, 9.9]):
+    y = OY + lv * K / 1.0 * 0.55
+    c.ops.append(f"q 1.2 w {x0:.1f} {y:.1f} m {x1:.1f} {y:.1f} l S Q")
+    label = ('FIN. FLOOR' if i < 3 else 'ROOF')
+    c.text(x1 + 20, y - 3, f"{'+' if lv > 0 else '±'}{lv:.2f}", 10, raw=True)
+    c.text(x1 + 70, y - 3, label, 9, raw=True)
+yp = OY + 11.0 * K * 0.55
+c.text(x1 + 20, yp - 3, '+11.00', 10, raw=True); c.text(x1 + 70, yp - 3, 'PARAPET', 9, raw=True)
+for lv in (2.7, 6.0, 9.3):
+    y = OY + lv * K * 0.55
+    c.ops.append(f"q 0.4 w [4 3] 0 d {x0:.1f} {y:.1f} m {x1:.1f} {y:.1f} l S Q")
+    c.text(x0 - 60, y - 3, f'+{lv:.2f}', 9, raw=True); c.text(x0 - 110, y - 3, 'CLG', 9, raw=True)
+c.title('A-301', 'SECTION A-A', 'ARCHITECTURE', 'B')
+write_pdf(os.path.join(here, 'A-301_section.pdf'), c)
+
+# ---- general structural notes ----
+nt = Page()
+for i, line in enumerate(['GENERAL NOTES', '1. CONCRETE FOR COLUMNS: B-40', '2. CONCRETE FOR SLABS AND BEAMS: B-30',
+                          '3. CONCRETE FOR FOUNDATIONS: B-30', '4. CONCRETE COVER 30 mm', '5. ALL DIMENSIONS IN CM']):
+    nt.text(100, 760 - i * 24, line, 11 if i == 0 else 10, raw=True)
+nt.title('S-001', 'GENERAL NOTES', 'STRUCTURAL', 'A')
+write_pdf(os.path.join(here, 'S-001_general_notes.pdf'), nt)
 
 # ---- structure: columns only, B2 moved 30 cm east ----
 s = Page(); s.axes()

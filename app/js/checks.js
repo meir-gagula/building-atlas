@@ -42,6 +42,7 @@ const r2 = v => Math.round(v * 100) / 100;
 export function runChecks(project) {
   const els = project.elements;
   const box = new Map(els.map(e => [e.id, aabb(e)]));
+  const byId = new Map(els.map(e => [e.id, e]));
   const issues = [];
   let k = 0;
   const lvElev = i => project.levels?.find(l => l.i === i)?.elev ?? 0;
@@ -246,6 +247,54 @@ export function runChecks(project) {
     action: 'לוודא מול יועץ הבטיחות אם נדרשת מערכת, ולהעלות את תוכנית הספרינקלרים.', who: 'יועץ בטיחות אש', elements: [], sheets: [],
   });
 
+  // 15. opening width on the plan vs the door/window schedule
+  const byMark = {};
+  for (const o of els.filter(e => (e.type === 'window' || e.type === 'door') && e.schedW)) {
+    const w = o.w ?? Math.max(o.s[0], o.s[2]);
+    if (Math.abs(w - o.schedW) <= 0.05) continue;
+    const key = `${o.mark}:${Math.round(w * 100)}`;
+    (byMark[key] ||= { o, w, ids: [] }).ids.push(o.id);
+  }
+  for (const { o, w, ids } of Object.values(byMark)) push({
+    rule: 'schedule_width', severity: 'high',
+    title: `${o.mark}: ${Math.round(w * 100)} ס"מ בתוכנית, ${Math.round(o.schedW * 100)} ס"מ ברשימת הדלתות והחלונות${ids.length > 1 ? ` (${ids.length} פתחים)` : ''}`,
+    detail: 'התוכנית והרשימה סותרות זו את זו. ספק המסגרות יזמין לפי הרשימה, והבנאי ישאיר פתח לפי התוכנית.',
+    action: 'לבקש הבהרה מהאדריכל לפני בניית הפתחים והזמנת המסגרות.', who: 'אדריכל', elements: ids, sheets: [o.src?.sheet, 'רשימת דלתות וחלונות'],
+  });
+
+  // Findings that rest on an estimated value are marked, so they are not taken as fact.
+  const HEIGHT_RULES = new Set(['opening_struct', 'below_ceiling', 'room_height', 'low_sill', 'railing', 'mep_struct']);
+  for (const i of issues) {
+    if (!HEIGHT_RULES.has(i.rule)) continue;
+    for (const id of i.elements) {
+      const e = byId.get(id);
+      const key = e?.est && Object.keys(e.est).find(k => /גובה|מפלס|אדן|עובי/.test(k));
+      if (key) { i.assumed = e.est[key]; break; }
+    }
+  }
+
   issues.sort((a, b) => SEVERITY[a.severity].rank - SEVERITY[b.severity].rank);
   return issues;
+}
+
+
+// What the model does not know yet, and which sheet would tell it.
+export function missingInfo(project) {
+  const els = project.elements || [];
+  if (project.demo || !els.length) return [];
+  const out = [];
+  const count = (key) => els.filter(e => e.est && Object.keys(e.est).some(k => key.test(k))).length;
+  const nH = count(/^גובה$|מפלס/);
+  if (nH) out.push({ title: 'גובה הקומות משוער', count: nH, need: 'חתך או חזית עם מפלסים (למשל ‎+3.20)', impact: 'בדיקות גובה: קורות מול חלונות, תעלות מול תקרות, גובה חדר' });
+  const nO = els.filter(e => (e.type === 'window' || e.type === 'door') && e.est && (e.est['גובה'] || e.est['גובה אדן'])).length;
+  if (nO) out.push({ title: 'גובה פתחים ואדנים משוער', count: nO, need: 'רשימת דלתות וחלונות, וסימון הפתחים (W1, D3) בתוכנית', impact: 'פתח מול קורה, אדן נמוך בקומות עליונות, הזמנת מסגרות' });
+  const nM = els.filter(e => (e.type === 'window' || e.type === 'door') && !e.mark).length;
+  if (nM && nM === els.filter(e => e.type === 'window' || e.type === 'door').length) out.push({ title: 'אין סימוני פתחים בתוכנית', count: nM, need: 'תוכנית שבה כל פתח מסומן (W1, D3...)', impact: 'אי אפשר לקשר פתח לרשימת הדלתות והחלונות' });
+  if (count(/^עובי$/)) out.push({ title: 'עובי תקרות משוער', count: count(/^עובי$/), need: 'חתך או תוכנית תקרות של הקונסטרוקטור', impact: 'מרווח למערכות מתחת לתקרה, גובה חדר' });
+  if (!els.some(e => e.type === 'column') && els.some(e => e.type === 'arch_column')) out.push({ title: 'אין תוכנית קונסטרוקציה', count: null, need: 'תוכנית עמודים ותקרות (S-...)', impact: 'השוואת עמודים בין אדריכלות לקונסטרוקציה, קורות' });
+  if (!project.notes || !project.notes['בטון עמודים']) out.push({ title: 'סוג הבטון לא ידוע', count: null, need: 'הערות כלליות לקונסטרוקציה', impact: 'בדיקת סוג בטון ורשימה לפני יציקה' });
+  const sys = [['electric', 'חשמל'], ['plumbing', 'אינסטלציה'], ['hvac', 'מיזוג אוויר'], ['fire', 'כיבוי אש']].filter(([l]) => !els.some(e => e.layer === l)).map(([, n]) => n);
+  if (sys.length) out.push({ title: `אין תוכניות ${sys.join(', ')}`, count: null, need: `תוכניות ${sys.join(', ')}`, impact: 'התנגשויות בין מערכות לשלד ולתקרות' });
+  if (count(/^סוג$/)) out.push({ title: 'סוג הקירות נקבע לפי עובי בלבד', count: count(/^סוג$/), need: 'מקרא חומרים בתוכנית או מפרט טכני', impact: 'כרטיס הרכיב וכמויות' });
+  return out;
 }
