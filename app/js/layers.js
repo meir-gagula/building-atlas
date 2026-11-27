@@ -21,6 +21,10 @@ export const LAYERS = [
     lods: ['צנרת ראשית', '+ ראשי ספרינקלרים', '+ גלאים וארונות כיבוי'] },
   { id: 'finishes', name: 'גמרים', color: '#c9b79c',
     lods: ['ריצוף', '+ חיפוי בחדרים רטובים', '+ תקרות ביניים וחיפוי חוץ'] },
+  { id: 'interior', name: 'עיצוב פנים', color: '#a8744f',
+    lods: ['מטבח וארונות קבועים', '+ ריהוט', '+ תאורה דקורטיבית'] },
+  { id: 'rooms', name: 'חדרים וחללים', color: '#6a8caf', maxLod: 2,
+    lods: ['רצפת כל חדר', '+ נפח החלל'] },
 ];
 
 export const LAYER_BY_ID = Object.fromEntries(LAYERS.map(l => [l.id, l]));
@@ -28,5 +32,5 @@ export const LAYER_BY_ID = Object.fromEntries(LAYERS.map(l => [l.id, l]));
 // Default view: the "skeleton" first, like starting with bones.
 export const DEFAULT_LODS = {
   site: 1, foundation: 1, structure: 2, rebar: 0, walls: 1,
-  electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0,
+  electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0, interior: 0, rooms: 0,
 };

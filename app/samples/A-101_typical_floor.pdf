@@ -9,7 +9,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
 endobj
 4 0 obj
-<< /Length 10794 >>
+<< /Length 10980 >>
 stream
 q 0.4 w [6 4] 0 d 220.00 167.64 m 220.00 547.48 l S Q
 q 0.4 w 232.76 153.46 m 232.76 160.51 227.05 166.22 220.00 166.22 c S Q
@@ -212,6 +212,10 @@ BT /F1 9 Tf 297.95 339.13 Td (D1) Tj ET
 BT /F1 9 Tf 538.90 339.13 Td (D1) Tj ET
 BT /F1 9 Tf 496.38 283.86 Td (D2) Tj ET
 BT /F1 9 Tf 312.13 397.24 Td (D2) Tj ET
+BT /F1 9 Tf 339.06 286.69 Td (LIVING) Tj ET
+BT /F1 9 Tf 554.49 286.69 Td (KITCHEN) Tj ET
+BT /F1 9 Tf 248.35 417.09 Td (BEDROOM) Tj ET
+BT /F1 9 Tf 446.77 417.09 Td (MASTER BEDROOM) Tj ET
 q 1 w 860 30 300 110 re S Q
 BT /F1 12 Tf 870 118 Td (A-101   REV B) Tj ET
 BT /F1 9 Tf 870 94 Td (TYPICAL FLOOR PLAN) Tj ET
@@ -229,9 +233,9 @@ xref
 0000000058 00000 n 
 0000000115 00000 n 
 0000000242 00000 n 
-0000011089 00000 n 
+0000011275 00000 n 
 trailer
 << /Size 6 /Root 1 0 R >>
 startxref
-11159
+11345
 %%EOF

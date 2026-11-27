@@ -54,6 +54,14 @@
       <div id="canvasHost"></div>
       <div id="banner" class="banner" hidden></div>
       <div id="toast" class="toast" role="status" hidden></div>
+      <div id="walkUI" class="walkui" hidden>
+        <div class="walkhead"><b id="walkWhere"></b><button id="walkExit" class="accent">יציאה מההליכה</button></div>
+        <p class="walkhint">גרירה: להסתובב. לחיצה כפולה: ללכת לשם. במחשב: החצים או W A S D.</p>
+        <div class="pad" aria-label="הליכה">
+          <button data-walk="f" aria-label="קדימה">▲</button>
+          <button data-walk="r" aria-label="ימינה">▶</button><button data-walk="b" aria-label="אחורה">▼</button><button data-walk="l" aria-label="שמאלה">◀</button>
+        </div>
+      </div>
       <div class="toolbar">
         <label class="tool">קומות
           <select id="floorSel"></select>
@@ -72,6 +80,7 @@
           <button data-view="east">מזרח</button>
           <button data-view="west">מערב</button>
         </div>
+        <button id="walkBtn" class="ghost" title="הליכה בגובה העיניים בתוך הקומה שנבחרה">הליכה בפנים</button>
         <button id="estBtn" class="ghost" aria-pressed="false" title="הדגשת רכיבים שחלק מהערכים שלהם משוערים">מה משוער</button>
         <button id="progBtn" class="ghost" aria-pressed="false" title="צביעת המודל לפי מצב העבודה של הקבלנים בכל קומה">צבע לפי התקדמות</button>
         <button id="lookBtn" class="ghost" aria-pressed="false" title="מעבר בין מראה אמיתי לצבע לפי מקצוע">צבע לפי מקצוע</button>

@@ -52,12 +52,27 @@ export class Viewer {
 
     this.raycaster = new THREE.Raycaster();
     this.raycaster.params.Line.threshold = 0.08;
-    let down = null;
-    r.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+    let down = null, last = null;
+    r.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; last = down; });
+    r.domElement.addEventListener('pointermove', e => {
+      if (!this.walk || !last || !e.buttons) return;
+      // walking: dragging turns the head
+      this.walk.yaw -= (e.clientX - last[0]) * 0.005;
+      this.walk.pitch = Math.max(-1.2, Math.min(1.2, this.walk.pitch - (e.clientY - last[1]) * 0.004));
+      last = [e.clientX, e.clientY];
+      this.updateWalk();
+    });
     r.domElement.addEventListener('pointerup', e => {
-      if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+      const moved = !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6;
+      down = last = null;
+      if (moved) return;
       this.pick(e);
     });
+    // walking: a double click or double tap walks to that point
+    r.domElement.addEventListener('dblclick', e => { if (this.walk) this.walkTo(e); });
+    const keyMap = { ArrowUp: 'f', KeyW: 'f', ArrowDown: 'b', KeyS: 'b', ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r' };
+    addEventListener('keydown', e => { if (this.walk && keyMap[e.code] && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { this.walk.keys.add(keyMap[e.code]); e.preventDefault(); } });
+    addEventListener('keyup', e => { if (this.walk && keyMap[e.code]) this.walk.keys.delete(keyMap[e.code]); });
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
   }
@@ -315,6 +330,7 @@ export class Viewer {
   levelVisible(el) {
     const { mode, n } = this.state.floor;
     if (mode === 'all') return true;
+    if (mode === 'walk') return el.level === n || (el.level === n + 1 && el.type === 'slab');
     if (el.level == null) return mode === 'upto';
     return mode === 'upto' ? el.level <= n : el.level === n;
   }
@@ -414,6 +430,74 @@ export class Viewer {
     }
     if (b.isEmpty()) return { c: new THREE.Vector3(9, 4, 5), r: 18 };
     return { c: b.getCenter(new THREE.Vector3()), r: Math.max(b.getSize(new THREE.Vector3()).length() * 0.75, 8) };
+  }
+
+  // ---------- walking inside, at eye level ----------
+  enterWalk({ x, y, z, yaw = 0 }) {
+    if (!this.walk) this.saved = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
+    this.walk = { x, y, z, yaw, pitch: -0.05, keys: new Set(), t: performance.now() };
+    this.controls.enabled = false;
+    this.helpers?.children.forEach((c, i) => { if (i > 0) c.visible = false; }); // axis bubbles: not in the real world
+    this.camera.fov = 68; this.camera.near = 0.05; this.camera.updateProjectionMatrix();
+    this.updateWalk();
+    const loop = () => {
+      if (!this.walk) return;
+      const now = performance.now(), dt = Math.min(0.1, (now - this.walk.t) / 1000);
+      this.walk.t = now;
+      const k = this.walk.keys, v = 1.4 * dt;
+      if (k.size) this.walkStep((k.has('f') ? v : 0) - (k.has('b') ? v : 0), (k.has('r') ? v : 0) - (k.has('l') ? v : 0));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  exitWalk() {
+    if (!this.walk) return;
+    this.walk = null;
+    this.controls.enabled = true;
+    this.helpers?.children.forEach(c => { c.visible = true; });
+    this.camera.fov = 45; this.camera.near = 0.1; this.camera.updateProjectionMatrix();
+    if (this.saved) { this.camera.position.copy(this.saved.pos); this.controls.target.copy(this.saved.target); }
+    this.controls.update();
+    this.render();
+  }
+
+  updateWalk() {
+    const w = this.walk;
+    this.camera.position.set(w.x, w.y, w.z);
+    this.camera.lookAt(w.x + Math.sin(w.yaw) * Math.cos(w.pitch), w.y + Math.sin(w.pitch), w.z + Math.cos(w.yaw) * Math.cos(w.pitch));
+    this.render();
+  }
+
+  // a step forward/sideways; walls stop you (anything solid within 25 cm in that direction)
+  walkStep(fwd, side) {
+    const w = this.walk;
+    const dx = Math.sin(w.yaw) * fwd - Math.cos(w.yaw) * side, dz = Math.cos(w.yaw) * fwd + Math.sin(w.yaw) * side;
+    const len = Math.hypot(dx, dz);
+    if (!len) return;
+    const dir = new THREE.Vector3(dx / len, 0, dz / len);
+    this.raycaster.set(new THREE.Vector3(w.x, w.y - 0.7, w.z), dir);
+    this.raycaster.far = len + 0.25;
+    const solid = this.raycaster.intersectObjects([...this.objects.values()].filter(o => o.visible), true)
+      .some(h => (h.object.material?.opacity ?? 1) > 0.5 && h.object.isMesh);
+    this.raycaster.far = Infinity;
+    if (solid) return;
+    w.x += dx; w.z += dz;
+    this.updateWalk();
+  }
+
+  walkTo(e) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(p, this.camera);
+    const hit = this.raycaster.intersectObjects([...this.objects.values()].filter(o => o.visible), true).find(h => (h.object.material?.opacity ?? 1) > 0.3);
+    if (!hit) return;
+    const w = this.walk, d = Math.hypot(hit.point.x - w.x, hit.point.z - w.z);
+    if (d < 0.3) return;
+    w.yaw = Math.atan2(hit.point.x - w.x, hit.point.z - w.z);
+    const steps = Math.ceil((d - 0.4) / 0.1);
+    for (let i = 0; i < steps; i++) { const bx = w.x, bz = w.z; this.walkStep(0.1, 0); if (bx === w.x && bz === w.z) break; }
+    this.updateWalk();
   }
 
   view(name) {

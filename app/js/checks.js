@@ -1,6 +1,8 @@
 import { thresholdsOf, profileOf } from './buildingTypes.js';
 import { normSheetNo } from './sheetdata.js';
 import { groundIssues, groundMissing } from './ground.js';
+import { INSPECTIONS, inspOf, INSP_STATUS } from './workflow.js';
+import { interiorIssues } from './rooms.js';
 import { tradesFor, blockersOf, statusOf, TRADE_BY_ID, STATUS } from './trades.js';
 
 // Checks engine. Every rule is plain code that explains what it checked.
@@ -219,6 +221,36 @@ export function runChecks(project) {
       });
     }
   }
+
+  // 8e. A trade started (or a slab was poured) on a floor where the inspection before it has not passed
+  const lvName = key => key === 'site' ? 'פיתוח' : project.levels?.find(l => String(l.i) === key)?.name || `קומה ${key}`;
+  for (const ins of INSPECTIONS.filter(x => x.blocks && active.some(t => t.id === x.blocks) && active.some(t => t.id === x.trade))) {
+    const late = Object.entries(project.progress?.[ins.blocks] || {}).filter(([key, c]) => c?.s && (ins.id === 'rebar' ? ['ok', 'check'].includes(c.s) : c.s !== 'none') && inspOf(project, ins.id, key)?.s !== 'passed'
+      && !(ins.id === 'flood' && statusOf(project, 'waterproof', key) !== 'ok')); // when the waterproofing itself is not approved, 8c already says so
+    if (!late.length) continue;
+    const bn = TRADE_BY_ID[ins.blocks].name;
+    push({
+      rule: 'inspection', severity: ins.id === 'rebar' ? 'critical' : 'high',
+      title: ins.id === 'rebar' ? `יציקה בלי בדיקת ברזל רשומה: ${late.map(([k]) => lvName(k)).join(', ')}` : `${bn} התחילו לפני ש${ins.name} עברה: ${late.map(([k]) => lvName(k)).join(', ')}`,
+      detail: `${ins.name} (${ins.who}) ${late.map(([k]) => `ב${lvName(k)}: ${INSP_STATUS[inspOf(project, ins.id, k)?.s || 'pending'].name}`).join(', ')}. ${ins.id === 'rebar' ? 'אם הבדיקה נעשתה, צריך לרשום אותה עם תאריך ומי בדק. אם לא, זה עניין להנדסה.' : 'אם היא נעשתה, כדאי לרשום אותה עם תאריך ותמונה.'}`,
+      action: `לרשום את ${ins.name} בלשונית "קבלנים", בדיקות, או לעצור את ${bn} עד שהיא עוברת.`,
+      who: ins.who, elements: els.filter(e => (e.trades || []).includes(ins.blocks) && late.some(([k]) => String(e.level) === k)).map(e => e.id).slice(0, 200), sheets: [],
+    });
+  }
+
+  // 8f. Working without a recorded handover from the previous trade
+  const noHand = [];
+  for (const t of active.filter(t => t.after?.length)) for (const [key, c] of Object.entries(project.progress?.[t.id] || {})) if (c?.s === 'work' && !c.handover?.signed) noHand.push(`${t.name} ב${lvName(key)}`);
+  if (noHand.length) push({
+    rule: 'handover', severity: 'info',
+    title: `${noHand.length} קבלנים עובדים בלי קבלת שטח רשומה`,
+    detail: `${noHand.join(', ')}. בלי קבלת שטח קשה לדעת אחר כך מי פגע במה, ומאיזה מצב הקבלן התחיל.`,
+    action: 'במשבצת של הקבלן בלשונית "קבלנים": לעבור על רשימת קבלת השטח ולצלם.',
+    who: 'מנהל העבודה', elements: [], sheets: [],
+  });
+
+  // 8g. Interior design against what is built
+  for (const g of interiorIssues(els)) push(g);
 
   // 8d. Ground levels around the building
   for (const g of groundIssues(project, els, thresholdsOf(project))) push(g);

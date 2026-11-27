@@ -78,6 +78,13 @@ export function tradesOfElement(el) {
     if (t === 'arch_column') return ['frame'];
     return ['masonry'];
   }
+  if (L === 'rooms') return [];
+  if (L === 'interior') {
+    if (['kitchen_counter', 'wardrobe', 'cabinet', 'board'].includes(t)) return ['carpentry'];
+    if (t === 'kitchen_sink') return ['marble'];
+    if (t === 'deco_light') return ['electric'];
+    return []; // loose furniture: supplied by the owner, not a subcontractor
+  }
   if (L === 'finishes') {
     if (t === 'flooring') return /רטוב/.test(el.name) ? ['waterproof', 'tiling'] : ['tiling'];
     if (t === 'cladding') return ['tiling'];

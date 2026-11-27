@@ -164,6 +164,9 @@ a.text(2.75, 3.85, 'D1', 9)
 a.text(11.25, 3.85, 'D1', 9)
 a.text(9.75, 1.9, 'D2', 9)
 a.text(3.25, 5.9, 'D2', 9)
+# room names, as the architect writes them
+for (x, z, n) in ((4.2, 2.0, 'LIVING'), (11.8, 2.0, 'KITCHEN'), (1.0, 6.6, 'BEDROOM'), (8.0, 6.6, 'MASTER BEDROOM')):
+    a.text(x, z, n, 9)
 a.title('A-101', 'TYPICAL FLOOR PLAN', 'ARCHITECTURE', 'B')
 write_pdf(os.path.join(here, 'A-101_typical_floor.pdf'), a)
 

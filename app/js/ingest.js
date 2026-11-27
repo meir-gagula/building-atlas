@@ -415,5 +415,5 @@ export function buildElements(det, opts) {
     }
   }
   const axesOut = existingAxes || { x: det.axes.x.map(a => [a.name, X(a.pos)]), z: det.axes.z.map(a => [a.name, Z(a.pos)]) };
-  return { elements: els, axes: axesOut };
+  return { elements: els, axes: axesOut, map: (x, y) => [X(x), Z(y)] };
 }

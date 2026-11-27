@@ -3,6 +3,8 @@ import { LAYERS, LAYER_BY_ID, DEFAULT_LODS } from './layers.js';
 import { runChecks, SEVERITY, missingInfo } from './checks.js';
 import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete, readSheetIndex, readSiteLevels } from './sheetdata.js';
 import { groundElements } from './ground.js';
+import { handoverItems, INSPECTIONS, INSP_STATUS, inspOf, packData } from './workflow.js';
+import { ROOM_RE, roomNameOf, detectRooms, roomElements, furnish, insideRoom } from './rooms.js';
 import { PACKAGES, TRADE_BY_ID, tradesFor, tradesOfElement, STATUS, matrixColumns, shortName, cellOf, statusOf, blockersOf, elementStatus } from './trades.js';
 import { fileStatus, NEED_NAME, TYPE_COUNTS } from './projectFile.js';
 import { buildDemoProject, DEMO_VERSION } from './demo.js';
@@ -52,12 +54,12 @@ async function refreshProjectList() {
 
 async function loadProject(id) {
   P = await store.getProject(id);
-  P.tasks ||= []; P.subs ||= []; P.dismissed ||= {}; P.checklists ||= {}; P.progress ||= {};
+  P.tasks ||= []; P.subs ||= []; P.dismissed ||= {}; P.checklists ||= {}; P.progress ||= {}; P.inspections ||= {}; P.diary ||= {};
   if (P.demo && P.demoVersion !== DEMO_VERSION) {
     // the demo building was improved: rebuild it, keep the user's own work
     const fresh = buildDemoProject(P.buildingType);
     Object.assign(P, { buildingType: fresh.buildingType, elements: fresh.elements, levels: fresh.levels, notes: fresh.notes, axes: fresh.axes,
-      site: fresh.site, sheets: [...fresh.sheets, ...P.sheets.filter(s => s.uploaded)], demoVersion: DEMO_VERSION });
+      site: fresh.site, inspections: P.inspections && Object.keys(P.inspections).length ? P.inspections : fresh.inspections, sheets: [...fresh.sheets, ...P.sheets.filter(s => s.uploaded)], demoVersion: DEMO_VERSION });
     // the old sample had 4 subcontractors without a trade: give it the full list
     if (!P.subs.some(s => s.tradeId) && P.subs.every(s => /^s\d$/.test(s.id))) P.subs = fresh.subs;
     if (!Object.keys(P.progress).length) P.progress = fresh.progress;
@@ -105,6 +107,8 @@ const PRESETS = [
   ['שלד וברזל', { site: 0, foundation: 1, structure: 1, rebar: 3, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0 }],
   ['מערכות', { site: 0, foundation: 0, structure: 2, rebar: 0, walls: 0, electric: 3, plumbing: 3, hvac: 3, fire: 3, finishes: 0 }],
   ['בניין מלא', { site: 3, foundation: 1, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 2, fire: 2, finishes: 3 }],
+  ['חדרים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 1, electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0, interior: 0, rooms: 1 }],
+  ['עיצוב פנים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 0, fire: 0, finishes: 1, interior: 3, rooms: 0 }],
 ];
 
 function renderLayers() {
@@ -118,7 +122,7 @@ function renderLayers() {
           <button class="ltoggle" data-toggle="${l.id}" aria-pressed="${!!lods[l.id]}" style="--c:${l.color}">
             <span class="sw"></span><span class="lname">${l.name}</span>
           </button>
-          <span class="weights" role="radiogroup" aria-label="רמת פירוט, ${l.name}">${[1, 2, 3].map(v =>
+          <span class="weights" role="radiogroup" aria-label="רמת פירוט, ${l.name}">${[1, 2, 3].slice(0, l.maxLod || 3).map(v =>
             `<button data-layer="${l.id}" data-lod="${v}" class="${(lods[l.id] || 0) >= v ? 'on' : ''}" aria-pressed="${(lods[l.id] || 0) === v}" aria-label="רמה ${v}: ${esc(l.lods[v - 1])}" title="${esc(l.lods[v - 1])}"><i style="--w:${v === 1 ? 1.5 : v === 2 ? 3 : 5}px"></i></button>`).join('')}</span>
         </div>
         <div class="lcap">${lods[l.id] ? esc(l.lods.slice(0, lods[l.id]).join(' ').replace(/ \+ /g, ', ').replace(/^\+ /, '')) : 'מוסתר'}</div>
@@ -198,10 +202,105 @@ function showFloor(col) {
 }
 
 function renderTrades() {
-  const t = $('#tab-trades');
+  const tab = $('#tab-trades');
+  const view = tab.dataset.tv || 'matrix';
+  tab.innerHTML = `<div class="seg" role="tablist" aria-label="תצוגה">${[['matrix', 'מי איפה'], ['insp', 'בדיקות'], ['diary', 'יומן עבודה']].map(([k, n]) =>
+    `<button role="tab" aria-selected="${k === view}" data-tv="${k}" class="${k === view ? 'on' : ''}">${n}</button>`).join('')}</div><div id="tradesBody"></div>`;
+  tab.querySelectorAll('[data-tv]').forEach(b => b.onclick = () => { tab.dataset.tv = b.dataset.tv; renderTrades(); });
+  const body = tab.querySelector('#tradesBody');
+  if (view === 'insp') renderInspections(body);
+  else if (view === 'diary') renderDiary(body);
+  else renderMatrix(body);
+}
+
+function renderInspections(t) {
   const active = activeTrades();
   const cols = matrixColumns(P);
-  const pkgSel = t.dataset.pkg || 'all';
+  const list = INSPECTIONS.filter(i => active.some(x => x.id === i.trade));
+  t.innerHTML = `
+    <p class="hint">בדיקות שסוגרות שלב. כל אחת עם תאריך, מי בדק ותמונה. התוכנה מתריעה כשקבלן מתחיל לפני שהבדיקה שלפניו עברה (למשל ריצוף לפני בדיקת הצפה).</p>
+    <div class="legend">${Object.entries(INSP_STATUS).map(([k, s]) => `<span><i style="--st:${s.color}"></i>${s.name}</span>`).join('')}</div>
+    <div class="matrix-wrap"><table class="matrix">
+      <thead><tr><th class="tname">בדיקה</th>${cols.map(c => `<th><span class="colh">${esc(shortName(c))}</span></th>`).join('')}</tr></thead>
+      <tbody>${list.map(i => `<tr><th class="tname"><span class="trh">${esc(i.name)}<small>${esc(i.who)}</small></span></th>${cols.map(c => {
+        if (!i.scope.includes(c.kind)) return '<td class="na" aria-hidden="true"></td>';
+        const x = inspOf(P, i.id, c.key), st = x?.s || 'pending';
+        const late = i.blocks && st !== 'passed' && statusOf(P, i.blocks, c.key) !== 'none';
+        return `<td><button class="cell${late ? ' warn' : ''}" style="--st:${INSP_STATUS[st].color}${st === 'pending' ? ';background:#eef2f5;box-shadow:inset 0 0 0 1px var(--rule)' : ''}" data-i="${i.id}" data-k="${c.key}" aria-label="${esc(i.name)}, ${esc(c.name)}: ${INSP_STATUS[st].name}${late ? `, ${esc(TRADE_BY_ID[i.blocks].name)} כבר התחילו` : ''}" title="${esc(c.name)}: ${INSP_STATUS[st].name}${x?.d && st !== 'pending' ? ' ' + esc(x.d) : ''}">${late ? '!' : ''}</button></td>`;
+      }).join('')}</tr>`).join('')}</tbody>
+    </table></div>
+    <p class="hint">סימן קריאה: הקבלן שאחרי הבדיקה כבר התחיל בקומה הזו, והבדיקה עוד לא עברה.</p>`;
+  t.querySelectorAll('[data-i]').forEach(b => b.onclick = () => inspectionForm(b.dataset.i, b.dataset.k));
+}
+
+// ---------------- daily log: mostly filled by itself from what was recorded that day ----------------
+function dayEvents(day) {
+  const cols = matrixColumns(P);
+  const cn = k => cols.find(c => c.key === k)?.name || k;
+  const ev = [];
+  for (const [tid, cells] of Object.entries(P.progress || {})) for (const [k, c] of Object.entries(cells || {})) {
+    for (const [d, st] of c.log || []) if (d.slice(0, 10) === day) ev.push(`${TRADE_BY_ID[tid]?.name || tid}, ${cn(k)}: ${STATUS[st]?.name || st}`);
+    if (c.handover?.signed?.slice(0, 10) === day) ev.push(`קבלת שטח: ${TRADE_BY_ID[tid]?.name || tid}, ${cn(k)}`);
+    for (const p of c.photos || []) if (p.d?.slice(0, 10) === day) ev.push(`תיעוד סיום: ${TRADE_BY_ID[tid]?.name || tid}, ${cn(k)}`);
+  }
+  for (const [iid, cells] of Object.entries(P.inspections || {})) for (const [k, c] of Object.entries(cells || {}))
+    if (c.d === day && c.s !== 'pending') ev.push(`${INSPECTIONS.find(i => i.id === iid)?.name || iid}, ${cn(k)}: ${INSP_STATUS[c.s]?.name}${c.by ? ` (${c.by})` : ''}`);
+  for (const x of P.tasks) {
+    if (x.created?.slice(0, 10) === day) ev.push(`${KINDS[x.kind]} נפתח: ${x.title}`);
+    for (const [d, st] of x.log || []) if (d.slice(0, 10) === day) ev.push(`${KINDS[x.kind]} "${x.title}": ${st}`);
+  }
+  return ev;
+}
+
+function renderDiary(t) {
+  const day = t.dataset.day || $('#tab-trades').dataset.day || new Date().toISOString().slice(0, 10);
+  const D = P.diary[day] || {};
+  const working = activeTrades().filter(x => Object.values(P.progress?.[x.id] || {}).some(c => c.s === 'work' || c.s === 'check'));
+  const ev = dayEvents(day);
+  const days = [...new Set([...Object.keys(P.diary), ...[...Array(14)].map((_, i) => new Date(Date.now() - i * 864e5).toISOString().slice(0, 10)).filter(d => dayEvents(d).length)])].sort().reverse().slice(0, 20);
+  t.innerHTML = `
+    <div class="row"><label>יום <input type="date" id="dDay" value="${day}"></label><button id="dPrint" class="ghost">הדפסה</button></div>
+    <h4 class="dh">מה נרשם היום (אוטומטי)</h4>
+    ${ev.length ? `<ul class="log">${ev.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">לא נרשמו היום שינויים במצב, בדיקות או משימות.</p>'}
+    <form id="dForm" class="form">
+      <label>מזג אוויר <select name="weather">${['', 'בהיר', 'חם מאוד', 'גשום', 'רוח חזקה', 'קר'].map(w => `<option ${w === (D.weather || '') ? 'selected' : ''}>${w}</option>`).join('')}</select></label>
+      <fieldset class="choice"><legend>עובדים באתר</legend>
+        ${working.length ? working.map(x => { const s = subOf(x.id); return `<label class="wk">${esc(x.name)}${s ? ` <small>${esc(s.name)}</small>` : ''}<input type="number" min="0" max="200" inputmode="numeric" name="w_${x.id}" value="${D.workers?.[x.id] ?? ''}" aria-label="מספר עובדים, ${esc(x.name)}"></label>`; }).join('') : '<p class="muted">אין קבלנים בעבודה לפי המטריצה.</p>'}
+      </fieldset>
+      <label>מה נעשה, אירועים, ביקורים <textarea name="notes" rows="4">${esc(D.notes || '')}</textarea></label>
+      ${D.photos?.length ? `<div class="thumbs">${D.photos.map((p, k) => `<img src="${p.src}" alt="תמונה ${k + 1}">`).join('')}</div>` : ''}
+      <div class="actions"><button type="submit" class="accent">שמירת היום</button><label class="btn ghost">תמונה<input type="file" accept="image/*" capture="environment" id="dPhoto" hidden></label></div>
+    </form>
+    ${days.length ? `<h4 class="dh">ימים קודמים</h4><div class="presets">${days.map(d => `<button class="chip ${d === day ? 'on' : ''}" data-day="${d}">${esc(new Date(d).toLocaleDateString('he-IL'))}</button>`).join('')}</div>` : ''}`;
+  const save = (extra = {}) => {
+    const f = new FormData(t.querySelector('#dForm'));
+    const workers = {};
+    for (const x of working) { const v = f.get('w_' + x.id); if (v !== '' && v != null) workers[x.id] = +v; }
+    P.diary[day] = { ...D, weather: f.get('weather'), notes: f.get('notes'), workers, ...extra };
+    persist();
+  };
+  t.querySelector('#dDay').onchange = e => { $('#tab-trades').dataset.day = e.target.value; renderTrades(); };
+  t.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { $('#tab-trades').dataset.day = b.dataset.day; renderTrades(); });
+  t.querySelector('#dForm').onsubmit = e => { e.preventDefault(); save(); toast('היום נשמר ביומן'); renderTrades(); };
+  t.querySelector('#dPhoto').onchange = async e => { const f = e.target.files[0]; if (!f) return; save({ photos: [...(D.photos || []), { src: await store.shrinkImage(f), d: new Date().toISOString() }] }); renderTrades(); };
+  t.querySelector('#dPrint').onclick = () => {
+    const w = Object.entries(P.diary[day]?.workers || D.workers || {});
+    $('#modalBody').innerHTML = `<div class="mhead"><h3>יומן עבודה, ${esc(new Date(day).toLocaleDateString('he-IL'))}</h3><button class="x" aria-label="סגירה">×</button></div>
+      <p><b>${esc(P.name)}</b>${(P.diary[day]?.weather) ? `, מזג אוויר: ${esc(P.diary[day].weather)}` : ''}</p>
+      ${w.length ? `<p>עובדים: ${w.map(([k, n]) => `${esc(TRADE_BY_ID[k]?.name || k)} ${n}`).join(', ')}. סה"כ ${w.reduce((a, [, n]) => a + n, 0)}.</p>` : ''}
+      ${ev.length ? `<ul class="log">${ev.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${P.diary[day]?.notes ? `<p class="clause">${esc(P.diary[day].notes)}</p>` : ''}
+      <div class="actions"><button onclick="print()">הדפסה</button></div>`;
+    $('#modalBody .x').onclick = () => $('#modal').close();
+    $('#modal').showModal();
+  };
+}
+
+function renderMatrix(t) {
+  const tab = $('#tab-trades');
+  const active = activeTrades();
+  const cols = matrixColumns(P);
+  const pkgSel = tab.dataset.pkg || 'all';
   const shown = active.filter(x => pkgSel === 'all' || x.pkg === pkgSel);
   const counts = TYPE_COUNTS[profileOf(P).id];
   const cell = (tr, c) => {
@@ -234,7 +333,7 @@ function renderTrades() {
     <div class="row"><button id="subsBtn2" class="ghost">רשימת הקבלנים וטלפונים (${P.subs.length})</button>${prog.trades ? `<button id="tradesAll" class="ghost">להציג את כל הבניין</button>` : ''}</div>`;
   t.querySelectorAll('[data-pkg]').forEach(b => b.onclick = () => {
     const id = b.dataset.pkg;
-    t.dataset.pkg = id;
+    tab.dataset.pkg = id;
     showTrades(id === 'all' ? null : new Set(active.filter(x => x.pkg === id).map(x => x.id)), id === 'all' ? null : PACKAGES.find(p => p.id === id).name);
     renderTrades();
   });
@@ -252,7 +351,7 @@ function renderTrades() {
   t.querySelector('#progOn').onchange = e => { prog.on = e.target.checked; applyProgress(); };
   t.querySelector('#subsBtn2').onclick = subsForm;
   const all = t.querySelector('#tradesAll');
-  if (all) all.onclick = () => { t.dataset.pkg = 'all'; showTrades(null); renderTrades(); };
+  if (all) all.onclick = () => { tab.dataset.pkg = 'all'; showTrades(null); renderTrades(); };
 }
 
 function toast(msg) {
@@ -266,20 +365,41 @@ function cellForm(tradeId, key) {
   const tr = TRADE_BY_ID[tradeId];
   const cols = matrixColumns(P);
   const col = cols.find(c => c.key === key);
-  const cur = cellOf(P, tradeId, key) || { s: 'none' };
+  const stored = cellOf(P, tradeId, key);
+  const cur = JSON.parse(JSON.stringify(stored || { s: 'none' }));
+  cur.handover ||= { done: {}, photos: [] };
+  cur.photos ||= [];
   const sub = subOf(tradeId);
   const bl = blockersOf(P, tr, key, activeTrades());
   const discs = Object.entries(DISC_TRADES).filter(([, ts]) => ts.includes(tradeId)).map(([d]) => d);
   const sheets = latestSheets().filter(s => discs.includes(s.disc));
+  const hand = handoverItems(tradeId);
+  const from = tr.after.map(a => TRADE_BY_ID[a]?.name).filter(Boolean);
+  const ins = INSPECTIONS.filter(i => (i.trade === tradeId || i.blocks === tradeId) && i.scope.includes(col.kind));
   const b = $('#modalBody');
   let s = cur.s;
+  const thumbs = (arr, attr) => arr.length ? `<div class="thumbs">${arr.map((p, k) => `<figure><img src="${p.src || p}" alt="תמונה ${k + 1}" data-${attr}="${k}"><figcaption>${p.d ? esc(new Date(p.d).toLocaleDateString('he-IL')) : ''}</figcaption></figure>`).join('')}</div>` : '';
   const draw = () => {
+    const H = cur.handover;
     b.innerHTML = `
       <div class="mhead"><h3>${esc(tr.name)}, ${esc(col.name)}</h3><button class="x" aria-label="סגירה">×</button></div>
-      <p class="muted">${sub ? `${esc(sub.name)}${sub.phone ? `, <span dir="ltr">${esc(sub.phone)}</span>` : ''}` : 'לא שויך קבלן. אפשר לשייך ברשימת הקבלנים.'}${tr.after.length ? `. נכנס אחרי: ${tr.after.map(a => TRADE_BY_ID[a]?.name).filter(Boolean).join(', ')}` : ''}</p>
+      <p class="muted">${sub ? `${esc(sub.name)}${sub.phone ? `, <span dir="ltr">${esc(sub.phone)}</span>` : ''}` : 'לא שויך קבלן. אפשר לשייך ברשימת הקבלנים.'}${from.length ? `. נכנס אחרי: ${from.join(', ')}` : ''}</p>
       ${bl.length ? `<div class="blockers"><b>עוד לא אושרו בקומה הזו:</b> ${bl.map(x => `${esc(TRADE_BY_ID[x].name)} (${STATUS[statusOf(P, x, key)].name})`).join(', ')}. כדאי לעשות קבלת שטח לפני שהקבלן נכנס.</div>` : ''}
       <div class="status-pick" role="radiogroup" aria-label="מצב">${Object.entries(STATUS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === s}" data-s="${k}" class="spick ${k === s ? 'on' : ''}"><i class="st-${k}"></i>${x.name}</button>`).join('')}</div>
       <label class="form">הערה <textarea id="cNote" rows="2" placeholder="למשל: חסרים שני חלונות בדירה הצפונית">${esc(cur.note || '')}</textarea></label>
+      <details class="hand" ${s !== 'none' && !H.signed ? 'open' : ''}><summary>קבלת שטח${from.length ? ` מ${esc(from.join(', '))}` : ''}: ${H.signed ? `<b class="ok-text">התקבל ב-${esc(new Date(H.signed).toLocaleDateString('he-IL'))}</b>` : 'לא נרשמה'}</summary>
+        <p class="hint">לפני שהקבלן מתחיל: עוברים יחד על השטח, מסמנים ומצלמים. כך יודעים אחר כך מאיזה מצב הוא התחיל.</p>
+        <ul class="check">${hand.map((t, i) => `<li><label><input type="checkbox" data-h="${i}" ${H.done[i] ? 'checked' : ''}> ${esc(t)}</label></li>`).join('')}</ul>
+        ${thumbs(H.photos, 'hp')}
+        <div class="row"><label class="btn ghost">צילום השטח<input type="file" accept="image/*" capture="environment" id="hPhoto" hidden></label>
+          ${H.signed ? '<button id="hUnsign" class="ghost">ביטול קבלת השטח</button>' : '<button id="hSign" class="ghost">השטח התקבל</button>'}</div>
+      </details>
+      <details class="hand"><summary>תיעוד סיום (${cur.photos.length} תמונות)</summary>
+        <p class="hint">תמונה עם תאריך כשהקבלן מסיים. אם קבלן אחר פוגע אחר כך בעבודה, רואים מה היה המצב.</p>
+        ${thumbs(cur.photos, 'fp')}
+        <label class="btn ghost">צילום סיום<input type="file" accept="image/*" capture="environment" id="fPhoto" hidden></label>
+      </details>
+      ${ins.length ? `<div class="rel"><b>בדיקות</b>${ins.map(i => { const x = inspOf(P, i.id, key); return `<button class="issue-link" data-ins="${i.id}">${esc(i.name)}: ${INSP_STATUS[x?.s || 'pending'].name}${x?.d && x?.s !== 'pending' ? `, ${esc(x.d)}` : ''}${x?.by ? `, ${esc(x.by)}` : ''}</button>`; }).join('')}</div>` : ''}
       ${cur.log?.length ? `<details><summary>היסטוריה (${cur.log.length})</summary><ul class="log">${cur.log.slice().reverse().map(([d, x]) => `<li>${esc(new Date(d).toLocaleDateString('he-IL'))}: ${esc(STATUS[x]?.name || x)}</li>`).join('')}</ul></details>` : ''}
       ${sheets.length ? `<div class="rel"><b>הגיליונות של הקבלן (גרסה אחרונה)</b>${sheets.map(x => `<div class="mini"><span dir="ltr">${esc(x.no || '')}</span> ${esc(x.title || '')}, גרסה ${esc(x.rev || '?')}</div>`).join('')}</div>` : ''}
       <div class="actions">
@@ -287,16 +407,32 @@ function cellForm(tradeId, key) {
         <button id="cShow" class="ghost">הצגה במודל</button>
         ${sub?.phone ? `<a class="btn ghost" target="_blank" rel="noopener" id="cWa">WhatsApp לקבלן</a>` : ''}
       </div>`;
+    const keepNote = () => { cur.note = b.querySelector('#cNote').value; };
     b.querySelector('.x').onclick = () => $('#modal').close();
-    b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { s = x.dataset.s; const n = b.querySelector('#cNote').value; cur.note = n; draw(); });
+    b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { s = x.dataset.s; keepNote(); draw(); });
+    b.querySelectorAll('[data-h]').forEach(x => x.onchange = () => { cur.handover.done[x.dataset.h] = x.checked; });
+    b.querySelector('#hPhoto').onchange = async e => { const f = e.target.files[0]; if (!f) return; keepNote(); cur.handover.photos.push({ src: await store.shrinkImage(f), d: new Date().toISOString() }); draw(); };
+    b.querySelector('#fPhoto').onchange = async e => { const f = e.target.files[0]; if (!f) return; keepNote(); cur.photos.push({ src: await store.shrinkImage(f), d: new Date().toISOString() }); draw(); };
+    const sign = b.querySelector('#hSign');
+    if (sign) sign.onclick = () => {
+      const missing = hand.filter((_, i) => !cur.handover.done[i]);
+      if (missing.length && !confirm(`לא סומנו: ${missing.join(', ')}.\nלרשום קבלת שטח בכל זאת?`)) return;
+      keepNote(); cur.handover.signed = new Date().toISOString(); cur.handover.from = from; draw();
+    };
+    const uns = b.querySelector('#hUnsign');
+    if (uns) uns.onclick = () => { keepNote(); delete cur.handover.signed; draw(); };
+    b.querySelectorAll('[data-hp],[data-fp]').forEach(img => img.onclick = () => window.open(img.src, '_blank'));
+    b.querySelectorAll('[data-ins]').forEach(x => x.onclick = () => inspectionForm(x.dataset.ins, key));
     const wa = b.querySelector('#cWa');
     if (wa) wa.href = waLink(sub.phone, `${tr.name}, ${col.name}: ${STATUS[s].name}\n${b.querySelector('#cNote').value || ''}\n${sheets.length ? 'גיליונות עדכניים: ' + sheets.map(x => `${x.no} גרסה ${x.rev || '?'}`).join(', ') + '\n' : ''}(${P.name})`);
     b.querySelector('#cSave').onclick = () => {
       const note = b.querySelector('#cNote').value.trim();
-      const prev = cellOf(P, tradeId, key);
-      const log = [...(prev?.log || [])];
-      if ((prev?.s || 'none') !== s) log.push([new Date().toISOString(), s]);
-      ((P.progress ||= {})[tradeId] ||= {})[key] = { s, d: new Date().toISOString().slice(0, 10), ...(note ? { note } : {}), ...(log.length ? { log } : {}) };
+      const log = [...(stored?.log || [])];
+      if ((stored?.s || 'none') !== s) log.push([new Date().toISOString(), s]);
+      const H = cur.handover;
+      const keepH = H.signed || H.photos.length || Object.values(H.done).some(Boolean);
+      ((P.progress ||= {})[tradeId] ||= {})[key] = { s, d: new Date().toISOString().slice(0, 10), ...(note ? { note } : {}), ...(log.length ? { log } : {}),
+        ...(keepH ? { handover: H } : {}), ...(cur.photos.length ? { photos: cur.photos } : {}) };
       persist(); $('#modal').close(); rerunChecks(); renderTrades(); applyProgress(); renderCard();
     };
     b.querySelector('#cShow').onclick = () => {
@@ -310,12 +446,78 @@ function cellForm(tradeId, key) {
   $('#modal').showModal();
 }
 
+// ---------------- inspections (milestones) ----------------
+function inspectionForm(id, key) {
+  const ins = INSPECTIONS.find(i => i.id === id);
+  const col = matrixColumns(P).find(c => c.key === key);
+  const cur = JSON.parse(JSON.stringify(inspOf(P, id, key) || { s: 'pending' }));
+  cur.photos ||= [];
+  const b = $('#modalBody');
+  const draw = () => {
+    b.innerHTML = `
+      <div class="mhead"><h3>${esc(ins.name)}, ${esc(col.name)}</h3><button class="x" aria-label="סגירה">×</button></div>
+      <p class="muted">בודק: ${esc(ins.who)}.${ins.blocks ? ` ${esc(TRADE_BY_ID[ins.blocks].name)} לא אמורים להתחיל לפני שהבדיקה עוברת.` : ''}</p>
+      <div class="status-pick" role="radiogroup" aria-label="תוצאה">${Object.entries(INSP_STATUS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === cur.s}" data-s="${k}" class="spick ${k === cur.s ? 'on' : ''}" style="--st:${x.color}"><i></i>${x.name}</button>`).join('')}</div>
+      <div class="form">
+        <label>תאריך <input type="date" id="iDate" value="${esc(cur.d || new Date().toISOString().slice(0, 10))}"></label>
+        <label>מי בדק <input id="iBy" value="${esc(cur.by || '')}" placeholder="${esc(ins.who)}"></label>
+        <label>הערה <textarea id="iNote" rows="2">${esc(cur.note || '')}</textarea></label>
+      </div>
+      ${cur.photos.length ? `<div class="thumbs">${cur.photos.map((p, k) => `<img src="${p.src}" alt="תמונה ${k + 1}">`).join('')}</div>` : ''}
+      <div class="actions"><button id="iSave" class="accent">שמירה</button><label class="btn ghost">תמונה או אישור חתום<input type="file" accept="image/*" capture="environment" id="iPhoto" hidden></label></div>`;
+    const keep = () => { cur.d = b.querySelector('#iDate').value; cur.by = b.querySelector('#iBy').value.trim(); cur.note = b.querySelector('#iNote').value.trim(); };
+    b.querySelector('.x').onclick = () => $('#modal').close();
+    b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { keep(); cur.s = x.dataset.s; draw(); });
+    b.querySelector('#iPhoto').onchange = async e => { const f = e.target.files[0]; if (!f) return; keep(); cur.photos.push({ src: await store.shrinkImage(f), d: new Date().toISOString() }); draw(); };
+    b.querySelector('#iSave').onclick = () => {
+      keep();
+      ((P.inspections ||= {})[id] ||= {})[key] = { s: cur.s, d: cur.d, ...(cur.by ? { by: cur.by } : {}), ...(cur.note ? { note: cur.note } : {}), ...(cur.photos.length ? { photos: cur.photos } : {}) };
+      persist(); $('#modal').close(); rerunChecks(); renderTrades();
+    };
+  };
+  draw();
+  $('#modal').showModal();
+}
+
+// The contractor's page: today's snapshot packed into the link itself (there is no server).
+async function contractorLink(sub) {
+  const tr = TRADE_BY_ID[sub.tradeId];
+  const cols = matrixColumns(P).filter(c => tr.scope.includes(c.kind));
+  const active = activeTrades();
+  const discs = Object.entries(DISC_TRADES).filter(([, ts]) => ts.includes(tr.id)).map(([d]) => d);
+  const data = {
+    v: 1, p: P.name, t: tr.name, s: sub.name, m: (P.managerPhone || '').replace(/\D/g, '').replace(/^0/, '972'), d: new Date().toISOString().slice(0, 10),
+    f: cols.map(c => { const x = cellOf(P, tr.id, c.key); return [c.name, x?.s || 'none', x?.note || '', blockersOf(P, tr, c.key, active).map(b => TRADE_BY_ID[b].name).join(', '), x?.handover?.signed ? 1 : 0]; }),
+    k: P.tasks.filter(x => x.subId === sub.id && x.status !== 'סגור').map(x => [KINDS[x.kind], x.title, x.due || '', x.status, P.elements.find(e => e.id === x.elementId)?.name || '']),
+    g: latestSheets().filter(x => discs.includes(x.disc)).map(x => [x.no || '', x.title || '', x.rev || '', x.date || '']),
+    i: INSPECTIONS.filter(i => i.trade === tr.id || i.blocks === tr.id).flatMap(i => cols.filter(c => i.scope.includes(c.kind)).map(c => [i.name, c.name, inspOf(P, i.id, c.key)?.s || 'pending'])),
+  };
+  return new URL('contractor.html#' + await packData(data), location.href).href;
+}
+
+// A sheet changed: tell the subcontractors it belongs to, with what changed.
+function changeNotice(sheet, prevRev) {
+  const trades = (DISC_TRADES[sheet.disc] || []).filter(id => activeTrades().some(t => t.id === id));
+  const subs = P.subs.filter(s => trades.includes(s.tradeId));
+  const text = `עדכון תוכנית בפרויקט ${P.name}: גיליון ${sheet.no || sheet.title} עודכן${prevRev ? ` מגרסה ${prevRev}` : ''} לגרסה ${sheet.rev || '?'}${sheet.date ? ` (${sheet.date})` : ''}.
+נא לעבוד רק לפי הגרסה החדשה ולהוציא מהשטח עותקים ישנים.
+מה השתנה: מסומן בענני התיקון ובטבלת התיקונים בגיליון.`;
+  const b = $('#modalBody');
+  b.innerHTML = `<div class="mhead"><h3>הודעה על שינוי: ${esc(sheet.no || sheet.title)}</h3><button class="x" aria-label="סגירה">×</button></div>
+    <p class="hint">הגיליון שייך ל: ${trades.map(id => esc(TRADE_BY_ID[id].name)).join(', ') || 'לא נמצא קבלן לפי המקצוע'}. התוכנה עוד לא קוראת את ענני התיקון, ולכן ההודעה מפנה אליהם.</p>
+    <p class="clause">${esc(text)}</p>
+    <ul class="subs">${subs.map(s => `<li><b>${esc(s.name)}</b>, ${esc(TRADE_BY_ID[s.tradeId].name)} ${s.phone ? `<a class="btn ghost mini-btn" target="_blank" rel="noopener" href="${waLink(s.phone, text)}">WhatsApp</a>` : '<span class="muted">אין טלפון</span>'}</li>`).join('') || '<li class="muted">אין קבלנים משויכים לתחומים האלה.</li>'}</ul>
+    <div class="actions"><a class="btn ghost" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text)}">שליחה לקבוצה או לאיש קשר אחר</a></div>`;
+  b.querySelector('.x').onclick = () => $('#modal').close();
+  $('#modal').showModal();
+}
+
 // Which trades each discipline's sheets belong to (the architects: every sheet has an owner on site).
 const DISC_TRADES = {
   'אדריכלות': ['masonry', 'aluminium', 'stone', 'plaster', 'tiling', 'drywall', 'carpentry', 'metal', 'paint', 'marble', 'waterproof', 'kitchen'],
   'קונסטרוקציה': ['earth', 'piles', 'frame', 'rebar', 'steel'],
   'חשמל': ['electric', 'lowv', 'pa'], 'אינסטלציה': ['plumbing'], 'מיזוג אוויר': ['hvac'], 'כיבוי אש': ['fire'], 'בטיחות': ['fire'],
-  'פיתוח': ['landscape', 'shade', 'pool'], 'מפרט': [],
+  'פיתוח': ['landscape', 'shade', 'pool'], 'מפרט': [], 'עיצוב פנים': ['carpentry', 'kitchen', 'marble', 'electric', 'plumbing'],
 };
 function latestSheets() {
   const by = {};
@@ -342,7 +544,7 @@ const applyCut = () => viewer.setCut({ y: $('#cutYOn').checked ? +$('#cutY').val
   if (id === 'cutX') $('#cutXOn').checked = true;
   applyCut();
 }));
-document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => b.dataset.view === 'home' ? viewer.home() : viewer.view(b.dataset.view)));
+document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { if (viewer.walk) walkOut(); b.dataset.view === 'home' ? viewer.home() : viewer.view(b.dataset.view); }));
 $('#lookBtn').addEventListener('click', e => {
   const disc = viewer.state.look !== 'disc';
   viewer.set({ look: disc ? 'disc' : 'real' });
@@ -414,9 +616,11 @@ function renderCardInner() {
         return `<button class="issue-link trade-link" data-cell="${id}" data-key="${key}"><i class="dot st-${st}"></i>${esc(TRADE_BY_ID[id].name)}${s ? `, ${esc(s.name)}` : ''}<small>${STATUS[st].name}</small></button>`; }).join('')}</div>`;
     })()}
     ${(() => { const cl = specFor(el, P.spec); return cl.length ? `<div class="rel"><b>מפרט טכני (${esc(P.specSheet || '')})</b>${cl.map(c => `<button class="issue-link" data-clause="${esc(c.num)}"><span dir="ltr">${esc(c.num)}</span> ${esc(c.title)}</button>`).join('')}</div>` : ''; })()}
+    ${el.room ? roomSection(el) : ''}
     ${related.length ? `<div class="rel"><b>התראות על הרכיב (${related.length})</b>${related.map(i => `<button class="issue-link sev-${i.severity}" data-issue="${i.id}">${esc(i.title)}</button>`).join('')}</div>` : ''}
     ${tasks.length ? `<div class="rel"><b>משימות (${tasks.length})</b>${tasks.map(t => `<div class="mini">${esc(KINDS[t.kind])}: ${esc(t.title)}, ${esc(t.status)}</div>`).join('')}</div>` : ''}
     <div class="actions">
+      ${el.room ? '<button data-a="roomIso" class="accent">בידוד החדר</button><button data-a="walk" class="accent">להיכנס לחדר</button>' : ''}
       <button data-a="hide" class="ghost">הסתרה</button>
       <button data-a="isolate" class="ghost">בידוד</button>
       <button data-a="focus" class="ghost">התמקדות</button>
@@ -433,6 +637,11 @@ function renderCardInner() {
     $('#modalBody .x').onclick = () => $('#modal').close();
     $('#modal').showModal();
   });
+  const ri = c.querySelector('[data-a=roomIso]');
+  if (ri) ri.onclick = () => isolateRoom(el);
+  const rw = c.querySelector('[data-a=walk]');
+  if (rw) rw.onclick = () => walkInto(el);
+  c.querySelectorAll('[data-roomlayer]').forEach(b => b.onclick = () => isolateRoom(el, b.dataset.roomlayer));
   c.querySelector('[data-a=hide]').onclick = () => {
     viewer.state.hidden.add(el.id); P.hidden = [...viewer.state.hidden]; persist(); selectElement(null);
   };
@@ -441,6 +650,89 @@ function renderCardInner() {
   c.querySelector('[data-a=task]').onclick = () => taskForm({ elementId: el.id, kind: 'task' });
   c.querySelector('[data-a=rfi]').onclick = () => taskForm({ elementId: el.id, kind: 'rfi', title: `בקשת שינוי: ${el.name}` });
 }
+
+// ---------------- rooms: what a room is made of, what runs through it, who works in it ----------------
+function roomSection(el) {
+  const inside = insideRoom(P.elements, el);
+  const byLayer = {};
+  for (const e of inside) (byLayer[e.layer] ||= []).push(e);
+  const key = String(el.level);
+  const trades = [...new Set(inside.flatMap(e => e.trades || []))].filter(id => TRADE_BY_ID[id]);
+  const ids = new Set(inside.map(e => e.id));
+  const iss = issues.filter(i => !P.dismissed[issueKey(i)] && i.elements.some(id => ids.has(id)));
+  const fin = inside.filter(e => e.layer === 'finishes').map(e => e.props?.['ריצוף'] || e.props?.['חיפוי'] || e.props?.['סוג']).filter(Boolean);
+  return `<div class="rel"><b>ממה החדר בנוי ומה עובר בו</b>${Object.entries(byLayer).map(([l, a]) =>
+      `<button class="issue-link" data-roomlayer="${l}"><span class="sw" style="background:${LAYER_BY_ID[l]?.color}"></span>${esc(LAYER_BY_ID[l]?.name || l)}<small>${a.length} רכיבים</small></button>`).join('')}</div>
+    ${fin.length ? `<p class="mini"><b>גמרים:</b> ${esc([...new Set(fin)].join(', '))}</p>` : ''}
+    ${trades.length ? `<div class="rel"><b>קבלנים בחדר, ${esc(P.levels.find(l => l.i === el.level)?.name || '')}</b>${trades.map(id => { const st = statusOf(P, id, key); return `<button class="issue-link trade-link" data-cell="${id}" data-key="${key}"><i class="dot st-${st}"></i>${esc(TRADE_BY_ID[id].name)}<small>${STATUS[st].name}</small></button>`; }).join('')}</div>` : ''}
+    ${iss.length ? `<div class="rel"><b>התראות בחדר (${iss.length})</b>${iss.slice(0, 8).map(i => `<button class="issue-link sev-${i.severity}" data-issue="${i.id}">${esc(i.title)}</button>`).join('')}</div>` : ''}`;
+}
+
+// Like isolating an organ: only the room and what is in it (optionally one system).
+function isolateRoom(el, layer) {
+  // leave out what is much bigger than the room (the whole floor slab, a rebar mesh): it would hide the room
+  const area = (el.room.x1 - el.room.x0) * (el.room.z1 - el.room.z0);
+  const inside = insideRoom(P.elements, el).filter(e => !layer || e.layer === layer)
+    .filter(e => !(e.shape === 'box' || e.shape === 'grid') || !e.s || e.s[0] * e.s[2] <= area * 1.3 || ['wall'].includes(e.type))
+    .filter(e => e.type !== 'rebar_mesh');
+  const ids = new Set([el.id, ...inside.map(e => e.id)]);
+  if (layer) { lods[layer] = Math.max(lods[layer] || 0, 3); }
+  lods.rooms = Math.max(lods.rooms || 0, 1);
+  viewer.set({ lods, isolate: ids });
+  renderLayers();
+  viewer.focus([el.id]);
+}
+
+// ---------------- walking inside, at eye level ----------------
+let walkSaved = null;
+function walkInto(target) {
+  let lv, x, z, yaw = 0;
+  if (target?.room) {
+    const r = target.room; lv = target.level; x = (r.x0 + r.x1) / 2; z = (r.z0 + r.z1) / 2;
+    yaw = r.x1 - r.x0 > r.z1 - r.z0 ? Math.PI / 2 : 0;
+  } else {
+    lv = target?.level ?? 0;
+    const rooms = P.elements.filter(e => e.type === 'room' && e.level === lv).sort((a, b) => b.room.area - a.room.area);
+    if (rooms.length) return walkInto(rooms[0]);
+    const g = P.elements.filter(e => e.level === lv && e.type === 'wall' && e.c);
+    if (!g.length) { toast('אין קירות בקומה הזו, אין לאן להיכנס.'); return; }
+    x = g.reduce((a, e) => a + e.c[0], 0) / g.length; z = g.reduce((a, e) => a + e.c[2], 0) / g.length;
+  }
+  const elev = P.levels.find(l => l.i === lv)?.elev ?? 0;
+  const floorTop = Math.max(elev, ...P.elements.filter(e => e.level === lv && e.type === 'flooring' && e.c).map(e => e.c[1] + e.s[1] / 2));
+  walkSaved ||= { lods: { ...lods }, floor: $('#floorSel').value, cutY: $('#cutYOn').checked, cutX: $('#cutXOn').checked };
+  lods = { site: 0, foundation: 0, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 3, fire: 3, finishes: 3, interior: 3, rooms: 0 };
+  $('#cutYOn').checked = false; $('#cutXOn').checked = false; applyCut();
+  selected = null; activeIssue = null;
+  viewer.set({ lods, floor: { mode: 'walk', n: lv }, isolate: null, highlight: null, selected: null });
+  renderLayers(); renderCard();
+  viewer.enterWalk({ x, y: floorTop + 1.6, z, yaw });
+  $('#walkUI').hidden = false; $('#banner').hidden = true;
+  $('#walkWhere').textContent = target?.room ? target.name : (P.levels.find(l => l.i === lv)?.name || '');
+}
+function walkOut() {
+  viewer.exitWalk();
+  $('#walkUI').hidden = true; $('#banner').hidden = !P.demo;
+  if (walkSaved) {
+    lods = walkSaved.lods; $('#floorSel').value = walkSaved.floor;
+    $('#cutYOn').checked = walkSaved.cutY; $('#cutXOn').checked = walkSaved.cutX; applyCut();
+    const [mode, n] = walkSaved.floor.split(':');
+    viewer.set({ lods, floor: { mode, n: +n || 0 } });
+    walkSaved = null; renderLayers();
+  }
+}
+$('#walkExit').onclick = walkOut;
+$('#walkBtn').onclick = () => {
+  const [mode, n] = $('#floorSel').value.split(':');
+  walkInto({ level: mode === 'all' ? 0 : Math.max(0, +n || 0) });
+};
+document.querySelectorAll('[data-walk]').forEach(b => {
+  const k = b.dataset.walk;
+  const on = e => { e.preventDefault(); viewer.walk?.keys.add(k); };
+  const off = () => viewer.walk?.keys.delete(k);
+  b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
+});
+addEventListener('keydown', e => { if (e.key === 'Escape' && viewer.walk && !$('#modal').open) walkOut(); });
 
 // ---------------- issues ----------------
 function renderIssues() {
@@ -631,10 +923,13 @@ function subsForm() {
   const draw = () => {
     b.innerHTML = `
       <div class="mhead"><h3>קבלני משנה</h3><button class="x" aria-label="סגירה">×</button></div>
-      <p class="hint">הטלפון משמש לשליחה ב-WhatsApp. הוא נשמר רק במכשיר הזה.</p>
+      <p class="hint">הטלפונים משמשים לשליחה ב-WhatsApp, ונשמרים רק במכשיר הזה.</p>
+      <label class="form">הטלפון שלך (לשם יחזרו הודעות "סיימתי" מהקבלנים) <input id="mgrPhone" value="${esc(P.managerPhone || '')}" inputmode="tel" dir="ltr" placeholder="050-0000000"></label>
       <ul class="subs">${P.subs.map(s => `<li><b>${esc(s.name)}</b>, ${esc(TRADE_BY_ID[s.tradeId]?.name || s.trade || 'בלי תחום')}
         <input class="phone" data-phone="${s.id}" value="${esc(s.phone || '')}" placeholder="טלפון" inputmode="tel" dir="ltr" aria-label="טלפון של ${esc(s.name)}">
+        ${s.tradeId ? `<a class="btn ghost mini-btn" data-page="${s.id}" target="_blank" rel="noopener">דף לקבלן</a>` : ''}
         <button class="ghost danger" data-del="${s.id}">הסרה</button></li>`).join('')}</ul>
+      <p class="hint">"דף לקבלן" פותח WhatsApp עם קישור לדף שלו: המשימות, הקומות, הגיליונות העדכניים וכפתור "סיימתי". הדף הוא תמונת מצב של היום: הוא לא מתעדכן לבד, ו"סיימתי" חוזר אליך כהודעת WhatsApp. כדי לעדכן, שולחים קישור חדש.</p>
       <form id="sf" class="form inline">
         <input name="name" placeholder="שם הקבלן" required>
         <select name="tradeId" required aria-label="תחום"><option value="">תחום</option>${activeTrades().map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>
@@ -642,7 +937,14 @@ function subsForm() {
       </form>`;
     b.querySelector('.x').onclick = () => { $('#modal').close(); renderTasks(); renderTrades(); };
     b.querySelectorAll('[data-del]').forEach(x => x.onclick = () => { P.subs = P.subs.filter(s => s.id !== x.dataset.del); persist(); draw(); });
-    b.querySelectorAll('[data-phone]').forEach(x => x.onchange = () => { P.subs.find(s => s.id === x.dataset.phone).phone = x.value.trim(); persist(); });
+    b.querySelectorAll('[data-phone]').forEach(x => x.onchange = () => { P.subs.find(s => s.id === x.dataset.phone).phone = x.value.trim(); persist(); draw(); });
+    b.querySelector('#mgrPhone').onchange = e => { P.managerPhone = e.target.value.trim(); persist(); draw(); };
+    b.querySelectorAll('[data-page]').forEach(async a => {
+      const sub = P.subs.find(s => s.id === a.dataset.page);
+      const url = await contractorLink(sub);
+      a.href = waLink(sub.phone, `שלום ${sub.name}, זה הדף שלך בפרויקט ${P.name} (מצב ליום ${new Date().toLocaleDateString('he-IL')}):
+${url}`);
+    });
     b.querySelector('#sf').onsubmit = e => {
       e.preventDefault(); const f = new FormData(e.target);
       const tradeId = f.get('tradeId');
@@ -670,7 +972,7 @@ async function renderPlans() {
     ${Object.values(byNo).flatMap(group => group.map(s => {
       const latest = group.every(o => o === s || (o.date || '') <= (s.date || ''));
       const state = s.notApplied ? '<span class="tag warn">גרסה חדשה, לא במודל</span>' : s.uploaded ? (s.applied ? '<span class="tag">במודל</span>' : '<span class="tag">הועלה</span>') : latest ? '<span class="tag">במודל</span>' : '<span class="tag old">ישנה</span>';
-      return `<tr data-sheet="${s.id}" class="${s.fileId ? 'clickable' : ''}"><td dir="ltr">${esc(s.no || '?')}</td><td>${esc(s.title || s.fileName)}${s.scanned ? ' <span class="tag warn">סרוק</span>' : ''}</td><td><select class="disc-sel" data-disc="${s.id}" aria-label="מקצוע של ${esc(s.no || s.title)}">${DISC_NAMES.map(d => `<option ${d === s.disc ? 'selected' : ''}>${d}</option>`).join('')}${s.disc && !DISC_NAMES.includes(s.disc) ? `<option selected>${esc(s.disc)}</option>` : ''}${!s.disc ? '<option selected value="">?</option>' : ''}</select></td><td>${esc(s.rev || '?')}</td><td>${state}</td><td>${s.fileId && !s.scanned ? `<button class="ghost mini-btn" data-build="${s.id}">בניית מודל</button> <button class="ghost mini-btn" data-read="${s.id}" title="רשימת דלתות וחלונות, מפלסים, הערות כלליות">קריאת נתונים</button>${s.dataRead ? `<div class="mini">נקרא: ${esc(s.dataRead)}</div>` : ''}` : ''}</td></tr>`;
+      return `<tr data-sheet="${s.id}" class="${s.fileId ? 'clickable' : ''}"><td dir="ltr">${esc(s.no || '?')}</td><td>${esc(s.title || s.fileName)}${s.scanned ? ' <span class="tag warn">סרוק</span>' : ''}</td><td><select class="disc-sel" data-disc="${s.id}" aria-label="מקצוע של ${esc(s.no || s.title)}">${DISC_NAMES.map(d => `<option ${d === s.disc ? 'selected' : ''}>${d}</option>`).join('')}${s.disc && !DISC_NAMES.includes(s.disc) ? `<option selected>${esc(s.disc)}</option>` : ''}${!s.disc ? '<option selected value="">?</option>' : ''}</select></td><td>${esc(s.rev || '?')}</td><td>${state}${group.length > 1 && latest ? `<button class="ghost mini-btn notice" data-notice="${s.id}" title="הודעה לקבלנים שהגיליון שלהם עודכן">הודעה לקבלנים</button>` : ''}</td><td>${s.fileId && !s.scanned ? `<button class="ghost mini-btn" data-build="${s.id}">בניית מודל</button> <button class="ghost mini-btn" data-read="${s.id}" title="רשימת דלתות וחלונות, מפלסים, הערות כלליות">קריאת נתונים</button>${s.dataRead ? `<div class="mini">נקרא: ${esc(s.dataRead)}</div>` : ''}` : ''}</td></tr>`;
     })).join('')}</tbody></table>`;
   t.querySelector('#pdfIn').onchange = e => addPlanFiles([...e.target.files]);
   t.querySelector('#trySamples').onclick = async () => {
@@ -712,6 +1014,11 @@ async function renderPlans() {
     sh.disc = sel.value; sh.discByUser = true; persist(); renderPlans();
   });
   renderProjectFile(t.querySelector('#pfile'));
+  t.querySelectorAll('[data-notice]').forEach(b => b.onclick = () => {
+    const sh = P.sheets.find(x => x.id === b.dataset.notice);
+    const prev = P.sheets.filter(x => x !== sh && x.no === sh.no).map(x => x.rev).filter(Boolean).pop();
+    changeNotice(sh, prev);
+  });
   t.querySelectorAll('[data-build]').forEach(b => b.onclick = () => reviewSheet(P.sheets.find(s => s.id === b.dataset.build)));
   t.querySelectorAll('[data-read]').forEach(b => b.onclick = () => readSheetData(P.sheets.find(s => s.id === b.dataset.read)));
   const miss = missingInfo(P);
@@ -719,7 +1026,7 @@ async function renderPlans() {
   if (mbox) mbox.innerHTML = miss.length ? `<h4>מה חסר כדי לדעת</h4><ul>${miss.map(m => `<li><b>${esc(m.title)}</b>${m.count ? ` (${m.count} רכיבים)` : ''}<div>להעלות: ${esc(m.need)}</div><div class="muted">משפיע על: ${esc(m.impact)}</div></li>`).join('')}</ul>` : '';
 }
 
-const DISC_NAMES = ['כללי', 'אדריכלות', 'קונסטרוקציה', 'חשמל', 'אינסטלציה', 'מיזוג אוויר', 'כיבוי אש', 'בטיחות', 'פיתוח', 'מפרט'];
+const DISC_NAMES = ['כללי', 'אדריכלות', 'עיצוב פנים', 'קונסטרוקציה', 'חשמל', 'אינסטלציה', 'מיזוג אוויר', 'כיבוי אש', 'בטיחות', 'פיתוח', 'מפרט'];
 const NEED_ORDER = { yes: 0, often: 1, maybe: 2 };
 
 // The project file: what this type of project usually has, and what arrived (the architects' recommendation).
@@ -882,7 +1189,9 @@ async function reviewSheet(sheet) {
     }
     const target = P.sheets.find(s => s.id === sheet.id) || sheet;
     const key = target.no || target.id;
-    Object.assign(target, { applied: true, disc, scale: scaleN, buildPage: page, crop, det: JSON.parse(JSON.stringify(det)) });
+    const cv = cropTo(v, crop);
+    const labels = cv.texts.filter(t => ROOM_RE.test(t.str)).map(t => ({ name: roomNameOf(t.str), x: t.x + (t.w || 0) / 2, y: t.y }));
+    Object.assign(target, { applied: true, disc, scale: scaleN, buildPage: page, crop, det: JSON.parse(JSON.stringify(det)), labels });
     const keepFh = P.data?.levelsSource && P.build;
     P.build = keepFh ? { ...P.build, slab } : { floors, fh, slab };
     rebuildModel();
@@ -1021,7 +1330,7 @@ function settingsForm() {
     }
     if (P.demo && typeChanged) {
       const fresh = buildDemoProject(type);
-      Object.assign(P, { elements: fresh.elements, levels: fresh.levels, notes: fresh.notes, axes: fresh.axes, name: fresh.name, site: fresh.site, progress: fresh.progress, subs: P.subs.some(s => s.phone) ? P.subs : fresh.subs,
+      Object.assign(P, { elements: fresh.elements, levels: fresh.levels, notes: fresh.notes, axes: fresh.axes, name: fresh.name, site: fresh.site, progress: fresh.progress, inspections: fresh.inspections, subs: P.subs.some(s => s.phone) ? P.subs : fresh.subs,
         sheets: [...fresh.sheets, ...P.sheets.filter(s => s.uploaded)], demoVersion: DEMO_VERSION, hidden: [] });
     }
     await store.saveProject(P);
@@ -1043,11 +1352,22 @@ function rebuildModel() {
   const keys = new Set(order.map(s => s.no || s.id));
   let els = P.elements.filter(e => !keys.has(e.src?.sheet));
   let axes = null;
+  const roomSrc = [];
   for (const s of order) {
     const res = buildElements(s.det, { ...b, sheet: s.no || s.id, rev: s.rev, disc: s.disc, existingAxes: axes,
       schedule: P.data?.schedule, notes: P.notes, fhSource: P.data?.levelsSource, section: P.data?.section });
     els = els.concat(res.elements);
     axes ||= res.axes;
+    if (s.disc !== 'קונסטרוקציה' && s.labels?.length) roomSrc.push({ s, labels: s.labels.map(l => { const [x, z] = res.map(l.x, l.y); return { name: l.name, x, z }; }) });
+  }
+  // rooms from the names on the plan, closed by the walls; the same plan repeats on every typical floor
+  els = els.filter(e => e.layer !== 'rooms' && !(e.layer === 'interior' && e.suggested));
+  for (const { s, labels } of roomSrc) for (let i = 0; i < b.floors; i++) {
+    const height = (P.data?.section?.ceilingH) || b.fh - (P.data?.section?.slabTotal || b.slab || 0.2);
+    const opt = { elev: i * b.fh, floorName: i === 0 ? 'קומת קרקע' : `קומה ${i}`, height, sheet: s.no || s.id, rev: s.rev, conf: 'בינונית: שם החדר מהתוכנית, הגבולות מהקירות' };
+    const rooms = detectRooms(els, i, labels);
+    roomElements(rooms, i, opt).forEach((e, k) => els.push({ id: `room-${s.no || s.id}-${i}-${k}`, ...e }));
+    if (!els.some(e => e.layer === 'interior' && !e.suggested)) furnish(rooms, i, { ...opt, suggested: true, avoid: els.filter(e => e.level === i) }).forEach((e, k) => els.push({ id: `int-${s.no || s.id}-${i}-${k}`, ...e }));
   }
   P.elements = els;
   P.axes = axes || P.axes;

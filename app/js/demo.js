@@ -2,8 +2,10 @@
 // It has every system, and a few mistakes planted on purpose so the checks have something to find.
 // Units: metres. x = east, y = up, z = north.
 import { TYPE_BY_ID } from './buildingTypes.js';
-import { tradesFor, sampleProgress } from './trades.js';
-export const DEMO_VERSION = 11;
+import { tradesFor, sampleProgress, matrixColumns } from './trades.js';
+import { detectRooms, roomElements, furnish } from './rooms.js';
+import { sampleInspections } from './workflow.js';
+export const DEMO_VERSION = 16;
 
 const ST = 0.22;   // slab thickness
 const BD = 0.38;   // beam depth below slab
@@ -26,6 +28,7 @@ const SHEET_LIST = [
   ['F-101', 'תוכנית ספרינקלרים', 'כיבוי אש', 'א', '2026-07-25'],
   ['FS-001', 'תוכנית בטיחות אש', 'בטיחות', 'א', '2026-04-18'],
   ['L-001', 'תוכנית פיתוח', 'פיתוח', 'ב', '2026-06-12'],
+  ['ID-101', 'תוכנית עיצוב פנים ומטבח', 'עיצוב פנים', 'א', '2026-10-20'],
 ];
 
 const FACADE_MAT = { stone: 'stone', render: 'renderWhite', renderColor: 'renderColor', metal: 'metalPanel', curtain: 'spandrel', curtainSouth: 'stone' };
@@ -266,6 +269,15 @@ export function buildDemoProject(typeId = 'saturated') {
     }
     for (let k = 0; k < nx - 1; k++) wallRun({ axis: 'x', at: z1, from: X[k] + COL / 2, to: X[k + 1] - COL / 2, base, h: hc, t: 0.1, level: i, lod: 2, name: `קיר פנים ציר 2, ${floorName(i)}`, props: intProps, sheet,
       openings: [{ kind: 'door', at: (X[k] + X[k + 1]) / 2 + 0.6, w: 0.9, sill: 0, h: 2.1, label: `פנים ${floorName(i)}` }] });
+    // partitions between the bays: each bay is a room (apartments, classrooms, offices)
+    if (typeId !== 'industrial') for (let k = 1; k < nx - 1; k++) {
+      const x = X[k];
+      wallRun({ axis: 'z', at: x, from: COL / 2, to: z1 - COL / 2, base, h: hc, t: 0.1, level: i, lod: 2, name: `מחיצה ציר ${XN[k]}, ${floorName(i)}`, props: intProps, sheet,
+        openings: [{ kind: 'door', at: z1 - 0.9, w: 0.9, sill: 0, h: 2.1, label: `פנים ${floorName(i)}` }] });
+      const inCore = hasCore && Math.abs(x - xc) < 2;
+      if (!inCore) wallRun({ axis: 'z', at: x, from: z1 + COL / 2, to: D - COL / 2, base, h: hc, t: 0.1, level: i, lod: 2, name: `מחיצה ציר ${XN[k]}, ${floorName(i)}`, props: intProps, sheet,
+        openings: [{ kind: 'door', at: z1 + 0.9, w: 0.9, sill: 0, h: 2.1, label: `פנים ${floorName(i)}` }] });
+    }
     if (wet) for (const [x0, x1, xw] of [[0.15, 2.6, 2.6], [W - 2.6, W - 0.15, W - 2.6]]) {
       wallRun({ axis: 'x', at: z1 + 2.4, from: x0, to: x1, base, h: FH - ST, t: 0.1, level: i, lod: 2, name: `קיר חדר רטוב, ${floorName(i)}`, props: wetProps, sheet });
       wallRun({ axis: 'z', at: xw, from: z1 + 0.05, to: z1 + 2.4, base, h: FH - ST, t: 0.1, level: i, lod: 2, name: `קיר חדר רטוב, ${floorName(i)}`, props: wetProps, sheet,
@@ -376,6 +388,32 @@ export function buildDemoProject(typeId = 'saturated') {
       props: { 'סוג': 'תקרת גבס', 'גובה': `${hc.toFixed(2)} מ'` }, src: src('A-501') });
   }
 
+  // ---------------- rooms and interior design ----------------
+  // room names placed like on an architect's plan; the walls decide each room's real outline
+  const ROOMS = {
+    saturated: [['סלון', 'מטבח', 'פינת אוכל'], ['חדר שינה', 'חדר הורים', 'ממ"ד']], low: [['סלון', 'מטבח', 'פינת אוכל', 'חדר עבודה'], ['חדר שינה', 'חדר הורים', 'ממ"ד', 'חדר ילדים']],
+    private: [['סלון', 'מטבח'], ['חדר שינה', 'חדר הורים']], school: [['כיתה'], ['מסדרון']], kindergarten: [['חדר פעילות', 'חדר פעילות'], ['מבואה']],
+    public: [['אולם', 'משרד', 'חדר ישיבות'], ['לובי', 'משרד', 'ספרייה']], office: [['משרד', 'משרד', 'חדר ישיבות', 'משרד'], ['משרד', 'לובי', 'משרד']], industrial: [['אולם'], ['מחסן']],
+  }[typeId] || [['חדר'], ['חדר']];
+  const labelsFor = () => {
+    const L = [];
+    for (let k = 0; k < nx - 1; k++) {
+      const m = (X[k] + X[k + 1]) / 2;
+      L.push({ name: ROOMS[0][k % ROOMS[0].length], x: m, z: z1 / 2 });
+      L.push({ name: ROOMS[1][k % ROOMS[1].length], x: m + (wet && (k === 0 || k === nx - 2) ? (k === 0 ? 1.4 : -1.4) : 0), z: wet && (k === 0 || k === nx - 2) ? z1 + (D - z1) * 0.7 : z1 + (D - z1) * 0.3 }); // in front of the stair core
+    }
+    if (wet) L.push({ name: 'שירותים ומקלחת', x: 1.375, z: z1 + 1.2 }, { name: 'שירותים ומקלחת', x: W - 1.375, z: z1 + 1.2 });
+    return L;
+  };
+  for (const i of FLOORS) {
+    const rooms = detectRooms(els, i, labelsFor());
+    const opt = { elev: e(i), floorName: floorName(i), height: hc, sheet: 'A-102', rev: USED['A-102'], conf: 'בינונית: גבולות החדר מהקירות' };
+    for (const r of roomElements(rooms, i, opt)) add(r);
+    // the designer avoided doors and sockets everywhere except one planted case: on floor 1 the kitchen was drawn over the sockets
+    const avoid = els.filter(x => x.level === i && (['door', 'wall', 'column', 'arch_column', 'core_wall'].includes(x.type) || ((x.type === 'socket' || x.type === 'switch') && i !== Math.min(1, NF - 1))));
+    for (const f of furnish(rooms, i, { ...opt, sheet: 'ID-101', rev: USED['ID-101'], avoid })) add(f);
+  }
+
   const project = {
     id: 'demo-' + Date.now().toString(36),
     name: `${T.name} לדוגמה`,
@@ -403,6 +441,7 @@ export function buildDemoProject(typeId = 'saturated') {
   const active = tradesFor(project, T);
   project.subs = active.filter(t => SUB_NAMES[t.id]).map(t => ({ id: 's-' + t.id, name: SUB_NAMES[t.id], tradeId: t.id, trade: t.name, phone: '' }));
   project.progress = sampleProgress(project, active);
+  project.inspections = sampleInspections(project, matrixColumns(project));
   return project;
 }
 
