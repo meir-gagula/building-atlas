@@ -23,7 +23,8 @@ export const TRADES = [
   { id: 'steel', name: 'קונסטרוקציית פלדה', pkg: 'frame', scope: ['floors', 'roof'], after: [], only: ['industrial'] },
   { id: 'masonry', name: 'בנאים (בלוקים)', pkg: 'envelope', scope: ['floors', 'roof'], after: ['frame'] },
   { id: 'waterproof', name: 'איטום', pkg: 'envelope', scope: ['found', 'floors', 'roof'], after: ['masonry'] },
-  { id: 'stone', name: 'אבן וחיפוי חוץ', pkg: 'envelope', scope: ['floors'], after: ['masonry', 'aluminium'] },
+  { id: 'insul', name: 'בידוד תרמי', pkg: 'envelope', scope: ['floors', 'roof'], after: ['masonry'] },
+  { id: 'stone', name: 'אבן וחיפוי חוץ', pkg: 'envelope', scope: ['floors'], after: ['masonry', 'aluminium', 'insul'] },
   { id: 'aluminium', name: 'אלומיניום', pkg: 'envelope', scope: ['floors'], after: ['masonry'] },
   { id: 'electric', name: 'חשמל', pkg: 'systems', scope: ['floors', 'roof'], after: [] },
   { id: 'plumbing', name: 'אינסטלציה', pkg: 'systems', scope: ['found', 'floors', 'roof'], after: [] },
@@ -63,7 +64,7 @@ export function tradesOfElement(el) {
     if (t === 'pool_water') return ['pool'];
     return ['landscape'];
   }
-  if (L === 'foundation') return t === 'pile' ? ['piles'] : t === 'blinding' ? ['earth'] : ['frame'];
+  if (L === 'foundation') return t === 'pile' || t === 'shoring_wall' ? ['piles'] : t === 'blinding' ? ['earth'] : t === 'basement_wall' ? ['frame', 'waterproof'] : ['frame'];
   if (L === 'rebar') return ['rebar'];
   if (L === 'structure') return t === 'roof' ? ['frame', 'waterproof'] : ['frame'];
   if (L === 'electric') return ['electric'];
@@ -78,7 +79,14 @@ export function tradesOfElement(el) {
     if (t === 'arch_column') return ['frame'];
     return ['masonry'];
   }
-  if (L === 'rooms') return [];
+  if (L === 'rooms' || L === 'siteworks') return [];
+  if (L === 'earthworks') return ['earth'];
+  if (L === 'insulation') return ['insul'];
+  if (L === 'aluminium') return ['aluminium'];
+  if (L === 'doors') return ['carpentry'];
+  if (L === 'metalwork') return ['metal'];
+  if (L === 'lift') return ['lift'];
+  if (L === 'lowv') return ['lowv'];
   if (L === 'interior') {
     if (['kitchen_counter', 'wardrobe', 'cabinet', 'board'].includes(t)) return ['carpentry'];
     if (t === 'kitchen_sink') return ['marble'];

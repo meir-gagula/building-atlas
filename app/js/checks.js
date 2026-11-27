@@ -3,6 +3,7 @@ import { normSheetNo } from './sheetdata.js';
 import { groundIssues, groundMissing } from './ground.js';
 import { INSPECTIONS, inspOf, INSP_STATUS } from './workflow.js';
 import { interiorIssues } from './rooms.js';
+import { foundationIssues, foundationOf, FOUNDATION_TYPES } from './foundation.js';
 import { tradesFor, blockersOf, statusOf, TRADE_BY_ID, STATUS } from './trades.js';
 
 // Checks engine. Every rule is plain code that explains what it checked.
@@ -18,7 +19,7 @@ export const SEVERITY = {
 const STRUCT = new Set(['column', 'beam', 'slab', 'core_wall', 'pile_cap', 'grade_beam', 'balcony']);
 const MEP = new Set(['drain', 'riser_drain', 'riser_water', 'duct', 'sprinkler_main', 'sprinkler_head', 'indoor_unit']);
 const SYS_NAME = { plumbing: 'אינסטלציה', hvac: 'מיזוג אוויר', fire: 'כיבוי אש', electric: 'חשמל' };
-const CONCRETE_NOTE = { column: 'בטון עמודים', slab: 'בטון תקרות', beam: 'בטון תקרות', balcony: 'בטון תקרות', pile_cap: 'בטון ביסוס', pile: 'בטון ביסוס', grade_beam: 'בטון ביסוס' };
+const CONCRETE_NOTE = { column: 'בטון עמודים', slab: 'בטון תקרות', beam: 'בטון תקרות', balcony: 'בטון תקרות', pile_cap: 'בטון ביסוס', pile: 'בטון ביסוס', grade_beam: 'בטון ביסוס', raft: 'בטון ביסוס', pad_footing: 'בטון ביסוס', strip_footing: 'בטון ביסוס', tie_beam: 'בטון ביסוס', basement_wall: 'בטון ביסוס' };
 
 export function aabb(el) {
   if (el.shape === 'box') {
@@ -249,6 +250,9 @@ export function runChecks(project) {
     who: 'מנהל העבודה', elements: [], sheets: [],
   });
 
+  // 8h. Columns with no pile under them on the foundation plan
+  for (const g of foundationIssues(project, els)) push(g);
+
   // 8g. Interior design against what is built
   for (const g of interiorIssues(els)) push(g);
 
@@ -394,6 +398,8 @@ export function missingInfo(project) {
   const sys = [['electric', 'חשמל'], ['plumbing', 'אינסטלציה'], ['hvac', 'מיזוג אוויר'], ['fire', 'כיבוי אש']].filter(([l]) => !els.some(e => e.layer === l)).map(([, n]) => n);
   if (sys.length) out.push({ title: `אין תוכניות ${sys.join(', ')}`, count: null, need: `תוכניות ${sys.join(', ')}`, impact: 'התנגשויות בין מערכות לשלד ולתקרות' });
   out.push(...groundMissing(project));
+  const F = foundationOf(project, profileOf(project));
+  if (F.est) out.push({ title: `סוג הביסוס משוער (${FOUNDATION_TYPES[F.type].short})`, count: null, need: 'תוכנית ביסוס והערות כלליות לקונסטרוקציה, ודוח יועץ קרקע', impact: 'עומק החפירה, ציוד קידוח, כמויות בטון וברזל, לוח הזמנים, בדיקת עמודים מול כלונסאות' });
   if (!project.spec?.length) out.push({ title: 'אין מפרט טכני', count: null, need: 'מפרט טכני (PDF עם טקסט, לא סריקה)', impact: 'כרטיס כל רכיב יציג את סעיפי המפרט שלו, ובדיקת סתירות בין המפרט להערות' });
   if (els.some(e => e.type === 'column') && !els.some(e => e.type === 'beam')) out.push({ title: 'אין קורות במודל', count: null, need: 'חתך שעובר דרך קורות, או תוכנית תקרות וקורות', impact: 'קורות מול חלונות, תעלות ותקרות תלויות' });
   if (count(/^מיקום$/)) out.push({ title: 'מיקום הקורות משוער', count: count(/^מיקום$/), need: 'תוכנית תקרות וקורות של הקונסטרוקטור', impact: 'כל בדיקה שמערבת קורות' });

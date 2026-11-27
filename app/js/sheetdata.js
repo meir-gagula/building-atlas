@@ -24,6 +24,7 @@ export function parseLength(str) {
 }
 
 // Group text items into rows by their height on the sheet.
+export const textLines = texts => rows(texts, 4).map(r => r.items.map(t => t.str).join(' ').trim()).filter(Boolean);
 function rows(texts, tol = 3) {
   const sorted = [...texts].sort((a, b) => b.y - a.y);
   const out = [];

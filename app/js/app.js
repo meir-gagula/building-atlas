@@ -1,9 +1,12 @@
 import { Viewer } from './viewer.js';
 import { LAYERS, LAYER_BY_ID, DEFAULT_LODS } from './layers.js';
 import { runChecks, SEVERITY, missingInfo } from './checks.js';
-import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete, readSheetIndex, readSiteLevels } from './sheetdata.js';
+import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete, readSheetIndex, readSiteLevels, textLines } from './sheetdata.js';
 import { groundElements } from './ground.js';
 import { splitFinishes, coatElements } from './finishes.js';
+import { foundationElements, foundationOf, FOUNDATION_TYPES, readFoundationText, findPileCircles } from './foundation.js';
+import { footprint } from './ground.js';
+import { siteworksElements, excavation } from './siteworks.js';
 import { handoverItems, INSPECTIONS, INSP_STATUS, inspOf, packData } from './workflow.js';
 import { ROOM_RE, roomNameOf, detectRooms, roomElements, furnish, insideRoom } from './rooms.js';
 import { PACKAGES, TRADE_BY_ID, tradesFor, tradesOfElement, STATUS, matrixColumns, shortName, cellOf, statusOf, blockersOf, elementStatus } from './trades.js';
@@ -69,9 +72,11 @@ async function loadProject(id) {
   // older projects named the trade in free text: link it to the structured list where the name matches
   for (const s of P.subs) if (!s.tradeId) s.tradeId = tradesFor(P, profileOf(P)).find(t => t.name.includes(s.trade) || (s.trade || '').includes(t.name.split(' ')[0]))?.id || null;
   // ground markers and surfaces are drawn from the levels read (not stored as elements)
-  P.elements = P.elements.filter(e => !/^(ground|coat)-/.test(String(e.id)));
+  P.elements = P.elements.filter(e => !/^(ground|coat|fnd)-/.test(String(e.id)) && e.layer !== 'foundation');
   splitFinishes(P.elements); // finishes: a layer per trade
-  P.elements = P.elements.concat(groundElements(P), coatElements(P.elements));
+  const fnd = foundationNow();
+  P.elements = P.elements.filter(e => !/^sw-/.test(String(e.id)));
+  P.elements = P.elements.concat(groundElements(P), coatElements(P.elements), fnd, excavation(fnd, footprint(P.elements)), siteworksElements(P.elements, footprint(P.elements)));
   for (const el of P.elements) el.trades = tradesOfElement(el);
   localStorage.setItem('cp_last', id);
   selected = null; activeIssue = null;
@@ -97,6 +102,20 @@ function rerunChecks() {
   renderIssues();
 }
 
+// The foundation under the ground-floor columns, of the type read from the plans or chosen in the settings.
+function foundationNow() {
+  const at0 = t => P.elements.filter(e => e.level === 0 && e.type === t && e.c);
+  const seen = [];
+  for (const e of (at0('column').length ? at0('column') : at0('arch_column'))) if (!seen.some(c => Math.hypot(c.x - e.c[0], c.z - e.c[2]) < 0.3)) seen.push({ x: e.c[0], z: e.c[2], grid: e.grid || '' });
+  const fp = footprint(P.elements);
+  if (!fp) return [];
+  const slab0 = P.elements.find(e => e.type === 'slab' && e.level === 0 && e.s);
+  const top = slab0 ? slab0.c[1] - slab0.s[1] / 2 : -0.2;
+  const { elements } = foundationElements(P, profileOf(P), { cols: seen, fp, top, sheet: P.foundationRead?.source || (P.demo ? 'S-101' : 'משוער') });
+  if (elements.length && !P.levels.some(l => l.i === -1)) P.levels.unshift({ i: -1, name: 'ביסוס', elev: top });
+  return elements;
+}
+
 // ---------------- tabs ----------------
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -108,10 +127,10 @@ const PRESETS = [
   ['שלד', { site: 1, foundation: 2, structure: 3, rebar: 0, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0 }],
   ['שלד וברזל', { site: 0, foundation: 1, structure: 1, rebar: 3, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0 }],
   ['מערכות', { site: 0, foundation: 0, structure: 2, rebar: 0, walls: 0, electric: 3, plumbing: 3, hvac: 3, fire: 3, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0 }],
-  ['בניין מלא', { site: 3, foundation: 1, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 2, fire: 2, waterproof: 1, plaster: 0, tiling: 2, drywall: 1, paint: 1, facade: 1 }],
+  ['בניין מלא', { aluminium: 2, doors: 1, metalwork: 1, insulation: 0, lowv: 0, lift: 1, site: 3, foundation: 1, structure: 3, rebar: 0, walls: 2, electric: 2, plumbing: 2, hvac: 2, fire: 2, waterproof: 1, plaster: 0, tiling: 2, drywall: 1, paint: 1, facade: 1 }],
   ['גמרים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 1, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 2, plaster: 1, tiling: 2, drywall: 1, paint: 0, facade: 0, interior: 0, rooms: 0 }],
   ['חדרים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 1, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0, interior: 0, rooms: 1 }],
-  ['עיצוב פנים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 2, drywall: 0, paint: 1, facade: 0, interior: 3, rooms: 0 }],
+  ['עיצוב פנים', { aluminium: 1, doors: 1, metalwork: 1, site: 0, foundation: 0, structure: 1, rebar: 0, walls: 2, electric: 2, plumbing: 2, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 2, drywall: 0, paint: 1, facade: 0, interior: 3, rooms: 0 }],
 ];
 
 function renderLayers() {
@@ -119,7 +138,7 @@ function renderLayers() {
   t.innerHTML = `
     <div class="search"><input id="findEl" type="search" placeholder="חיפוש רכיב: עמוד C2, קורה, שקע..." autocomplete="off"><div id="findRes"></div></div>
     <div class="presets">${PRESETS.map(([n], k) => `<button data-preset="${k}" class="chip">${n}</button>`).join('')}</div>
-    <ul class="layers">${LAYERS.map((l, i) => `${l.group && LAYERS[i - 1]?.group !== l.group ? `<li class="lgroup"><b>${esc(l.group)}</b><small>כל שכבה נבנית ע"י קבלן אחר, לפי סדר העבודה</small></li>` : ''}
+    <ul class="layers">${LAYERS.map((l, i) => `${l.group && LAYERS[i - 1]?.group !== l.group ? `<li class="lgroup"><b>${esc(l.group)}</b>${i === 0 ? '<small>כל שכבה נבנית ע"י קבלן אחר, לפי סדר העבודה</small>' : ''}</li>` : ''}
       <li>
         <div class="lrow ${lods[l.id] ? '' : 'off'}">
           <button class="ltoggle" data-toggle="${l.id}" aria-pressed="${!!lods[l.id]}" style="--c:${l.color}">
@@ -169,7 +188,7 @@ function showTrades(set, label) {
   if (set) {
     const layers = new Set(P.elements.filter(e => (e.trades || []).some(t => set.has(t))).map(e => e.layer));
     lods = Object.fromEntries(LAYERS.map(l => [l.id, layers.has(l.id) ? 3 : 0]));
-  } else lods = { ...DEFAULT_LODS, walls: 3, tiling: 1 };
+  } else lods = { ...DEFAULT_LODS, walls: 2, aluminium: 1, doors: 1, metalwork: 1, tiling: 1 };
   renderLayers();
   applyProgress();
 }
@@ -704,7 +723,7 @@ function walkInto(target) {
   const elev = P.levels.find(l => l.i === lv)?.elev ?? 0;
   const floorTop = Math.max(elev, ...P.elements.filter(e => e.level === lv && e.type === 'flooring' && e.c).map(e => e.c[1] + e.s[1] / 2));
   walkSaved ||= { lods: { ...lods }, floor: $('#floorSel').value, cutY: $('#cutYOn').checked, cutX: $('#cutXOn').checked };
-  lods = { site: 0, foundation: 0, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 3, fire: 3, waterproof: 0, plaster: 1, tiling: 2, drywall: 1, paint: 1, facade: 0, interior: 3, rooms: 0 };
+  lods = { aluminium: 2, doors: 1, metalwork: 1, lowv: 2, lift: 2, siteworks: 0, earthworks: 0, insulation: 0, site: 0, foundation: 0, structure: 3, rebar: 0, walls: 2, electric: 2, plumbing: 2, hvac: 3, fire: 3, waterproof: 0, plaster: 1, tiling: 2, drywall: 1, paint: 1, facade: 0, interior: 3, rooms: 0 };
   $('#cutYOn').checked = false; $('#cutXOn').checked = false; applyCut();
   selected = null; activeIssue = null;
   viewer.set({ lods, floor: { mode: 'walk', n: lv }, isolate: null, highlight: null, selected: null });
@@ -986,7 +1005,7 @@ async function renderPlans() {
       document.querySelector('[data-tab=plans]').click();
     }
     const files = [];
-    for (const n of ['G-001_sheet_index.pdf', 'L-001_site_levels.pdf', 'A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf', 'SP-01_specification.pdf']) {
+    for (const n of ['G-001_sheet_index.pdf', 'L-001_site_levels.pdf', 'S-101_foundation.pdf', 'A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf', 'SP-01_specification.pdf']) {
       const blob = await (await fetch('samples/' + n)).blob();
       files.push(new File([blob], n, { type: 'application/pdf' }));
     }
@@ -1200,7 +1219,7 @@ async function reviewSheet(sheet) {
     rebuildModel();
     await store.saveProject(P);
     $('#modal').close();
-    lods = { ...lods, walls: 3, structure: Math.max(lods.structure || 0, 1), site: 0, foundation: 0 };
+    lods = { ...lods, walls: 2, aluminium: 1, doors: 1, metalwork: 1, structure: Math.max(lods.structure || 0, 1), site: 0, foundation: 0 };
     await loadProject(P.id);
     viewer.home();
   };
@@ -1313,6 +1332,11 @@ function settingsForm() {
         <p class="hint">אלה ערכי התחלה לבדיקה, לא ציטוט של תקן. היועצים של הפרויקט קובעים מה חל עליו. אפשר לשנות כל ערך, או להשאיר ריק כדי לא לבדוק.</p>
         ${Object.entries(THRESHOLD_LABELS).map(([k, [lab, unit]]) => `<label>${esc(lab)} (${unit})<input name="${k}" type="number" step="0.01" min="0" value="${th[k] ?? ''}"></label>`).join('')}
       </fieldset>
+      <fieldset class="choice"><legend>ביסוס</legend>
+        ${(() => { const F = foundationOf(P, profileOf(P)); return `<p class="hint">עכשיו במודל: <b>${esc(FOUNDATION_TYPES[F.type].short)}</b> (${esc(F.from)}). היועץ והקונסטרוקטור קובעים את הסוג. כאן אפשר לבחור אותו כשאין עדיין תוכנית ביסוס.</p>`; })()}
+        <label>סוג הביסוס <select name="ftype"><option value="">לפי התוכניות (ואם אין, לפי סוג המבנה)</option>${['עמוק', 'משולב', 'רדוד'].map(g => `<optgroup label="${g === 'עמוק' ? 'כלונסאות' : g === 'משולב' ? 'משולב' : 'ביסוס רדוד'}">${Object.entries(FOUNDATION_TYPES).filter(([, t]) => t.group === g).map(([k, t]) => `<option value="${k}" ${P.foundationType === k ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>
+        <label>רצפה תלויה על חלל (קרקע תופחת) <select name="susp"><option value="" ${P.suspendedFloor == null ? 'selected' : ''}>לפי התוכניות</option><option value="1" ${P.suspendedFloor === true ? 'selected' : ''}>כן</option><option value="0" ${P.suspendedFloor === false ? 'selected' : ''}>לא</option></select></label>
+      </fieldset>
       ${P.demo ? '<p class="hint">בפרויקט לדוגמה, החלפת סוג המבנה בונה מחדש את הבניין לדוגמה. משימות והערות נשמרות.</p>' : ''}
       <div class="actions"><button type="submit">שמירה</button></div>
     </form>`;
@@ -1323,6 +1347,8 @@ function settingsForm() {
     const type = fd.get('btype');
     const typeChanged = type !== profileOf(P).id;
     P.buildingType = type;
+    P.foundationType = fd.get('ftype') || null;
+    P.suspendedFloor = fd.get('susp') === '' ? null : fd.get('susp') === '1';
     const defaults = TYPE_BY_ID[type].th;
     P.thresholds = {};
     for (const k of Object.keys(THRESHOLD_LABELS)) {
@@ -1389,8 +1415,10 @@ async function readSheetData(sheet) {
     v = await extract(f.blob, page);
     const sched = readSchedule(v.texts), lv = readLevels(v.texts), nt = readNotes(v.texts), sec = readSection(v), specHere = readSpecPage(v.texts), idx = readSheetIndex(v.texts), site = readSiteLevels(v.texts);
     // place the spot heights on the model through the building's axes, when the sheet shows them
+    const fnd = readFoundationText(textLines(v.texts));
+    const circles = /ביסוס|כלונס|foundation|pile/i.test(`${sheet.title} ${sheet.fileName} ${v.texts.map(t => t.str).join(' ')}`) ? findPileCircles(v) : [];
     let place = null;
-    if (site.spots.length) {
+    if (site.spots.length || circles.length) {
       const cv = cropTo(v, null); cv.crop = null;
       const det = detect(cv, findScale(v.texts) || sheet.scale || 100);
       if (det.axes.x.length && det.axes.z.length) {
@@ -1399,7 +1427,7 @@ async function readSheetData(sheet) {
         const ex = P.axes?.x?.find(a => det.axes.x.some(b => b.name === a[0])), ez = P.axes?.z?.find(a => det.axes.z.some(b => b.name === a[0]));
         if (ex) dx = ex[1] - (det.axes.x.find(b => b.name === ex[0]).pos - ox) * k;
         if (ez) dz = ez[1] - (det.axes.z.find(b => b.name === ez[0]).pos - oy) * k;
-        place = { f: (x, y) => [(x - ox) * k + dx, (y - oy) * k + dz], byName: !!(ex && ez), axes: det.axes.x.length + det.axes.z.length };
+        place = { f: (x, y) => [(x - ox) * k + dx, (y - oy) * k + dz], k, byName: !!(ex && ez), axes: det.axes.x.length + det.axes.z.length };
       }
     }
     const fmtL = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}`;
@@ -1422,6 +1450,11 @@ async function readSheetData(sheet) {
           ${site.spots.length ? `<p>נמצאו ${site.spots.filter(x => x.kind === 'design').length} נקודות גובה של קרקע מתוכננת ו-${site.spots.filter(x => x.kind === 'existing').length} של קרקע קיימת: <span dir="ltr">${site.spots.slice(0, 14).map(x => x.rel != null ? fmtL(x.rel) : x.raw).join(', ')}${site.spots.length > 14 ? '…' : ''}</span></p>
             <p class="hint">${place ? `המיקום במודל נקבע לפי צירי הבניין שבגיליון${place.byName ? ', לפי שמות הצירים שכבר במודל' : ''}.` : 'לא נמצאו צירים בגיליון, לכן לנקודות לא יהיה מיקום במודל. הבדיקות ליד הבניין לא ירוצו.'} מספר בלי תווית (EGL, FGL, קרקע קיימת, פיתוח) לא נקרא, כי הוא יכול להיות מידה או גובה צינור.</p>` : ''}
           <label class="inline-check"><input type="checkbox" name="site" checked> להשתמש במפלסי הקרקע</label>
+        </fieldset>` : ''}
+        ${fnd.type || circles.length || fnd.suspended ? `<fieldset class="choice"><legend>ביסוס</legend>
+          <p>${fnd.type ? `סוג: <b>${esc(FOUNDATION_TYPES[fnd.type].short)}</b>` : 'הסוג לא כתוב בגיליון'}${fnd.pileD ? `, קוטר ${Math.round(fnd.pileD * 100)} ס"מ` : ''}${fnd.pileL ? `, אורך ${fnd.pileL} מ'` : ''}${fnd.raftT ? `, עובי רפסודה ${Math.round(fnd.raftT * 100)} ס"מ` : ''}${fnd.suspended ? ', רצפה תלויה על חלל' : ''}.</p>
+          ${circles.length ? `<p>נמצאו <b>${circles.length}</b> כלונסאות מצוירים${place ? '' : ', אבל בלי צירים בגיליון אין להם מיקום במודל'}.</p>` : ''}
+          <label class="inline-check"><input type="checkbox" name="fnd" checked> לבנות את הביסוס לפי הגיליון</label>
         </fieldset>` : ''}
         <fieldset class="choice"><legend>רשימת דלתות וחלונות</legend>
           ${marks.length ? `<label class="inline-check"><input type="checkbox" name="sched" checked> להשתמש ב-${marks.length} שורות</label>
@@ -1451,7 +1484,7 @@ async function readSheetData(sheet) {
           ${Object.keys(nt).length && specHere.length < 3 ? `<p>${Object.entries(nt).map(([k, x]) => `${esc(k)}: <b>${esc(x)}</b>`).join(' · ')}</p><label class="inline-check"><input type="checkbox" name="notes" checked> להשתמש</label>`
             : '<p class="muted">לא נמצאו סוג בטון או כיסוי.</p>'}
         </fieldset>
-        <div class="actions"><button type="submit" class="accent" ${site.spots.length || site.zeroAbs != null || idx.length || marks.length || lv.floors.length >= 2 || Object.keys(nt).length || sec || specHere.length >= 3 ? '' : 'disabled'}>עדכון המודל</button></div>
+        <div class="actions"><button type="submit" class="accent" ${fnd.type || circles.length || site.spots.length || site.zeroAbs != null || idx.length || marks.length || lv.floors.length >= 2 || Object.keys(nt).length || sec || specHere.length >= 3 ? '' : 'disabled'}>עדכון המודל</button></div>
       </form>`;
     b.querySelector('.x').onclick = () => $('#modal').close();
     b.querySelector('#dPage').onchange = e => { page = Math.min(v.pages, Math.max(1, +e.target.value || 1)); show(); };
@@ -1460,6 +1493,11 @@ async function readSheetData(sheet) {
       const fd = new FormData(e.target);
       P.data ||= {};
       const used = [];
+      if (fd.get('fnd')) {
+        const piles = circles.map(c => { const [x, z] = place ? place.f(c.x, c.y) : [null, null]; return { x, z, d: place ? Math.round(c.r * 2 * place.k * 100) / 100 : null }; });
+        P.foundationRead = { ...fnd, type: fnd.type || (circles.length ? 'piles' : null), pileD: fnd.pileD || piles.find(p => p.d)?.d || null, source: sheet.no || sheet.title, piles };
+        used.push(`ביסוס${circles.length ? ` (${circles.length} כלונסאות)` : ''}`);
+      }
       if (fd.get('site')) {
         const zero = site.zeroAbs ?? P.site?.zeroAbs ?? null;
         const spots = site.spots.map((x, i) => {

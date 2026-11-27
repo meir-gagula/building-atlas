@@ -191,7 +191,7 @@ export function materialKey(el) {
   const SITE = { road: 'asphalt', sidewalk: 'pavers', curb: 'concrete', marking: 'paint', lamp_pole: 'steel', lamp_head: 'lamp', board: 'board',
     court: 'court', rubber: 'rubber', sand: 'sand', sail: 'fabric', pool_water: 'water', hedge: 'foliage', roof_membrane: 'membrane', parapet: 'stone' };
   if (SITE[t]) return SITE[t];
-  if (['slab', 'column', 'beam', 'core_wall', 'pile_cap', 'grade_beam', 'balcony', 'pile', 'blinding'].includes(t)) return 'concrete';
+  if (['slab', 'column', 'beam', 'core_wall', 'pile_cap', 'grade_beam', 'balcony', 'pile', 'blinding', 'raft', 'pad_footing', 'strip_footing', 'tie_beam', 'pedestal', 'basement_wall', 'shoring_wall'].includes(t)) return 'concrete';
   if (t === 'wall') return 'block';
   if (t === 'facade' || t === 'fence') return 'stone';
   if (t === 'flooring') return (p['ריצוף'] || '').includes('קרמיקה') ? 'ceramicFloor' : 'porcelain';

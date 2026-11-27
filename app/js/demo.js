@@ -5,7 +5,7 @@ import { TYPE_BY_ID } from './buildingTypes.js';
 import { tradesFor, sampleProgress, matrixColumns } from './trades.js';
 import { detectRooms, roomElements, furnish } from './rooms.js';
 import { sampleInspections } from './workflow.js';
-export const DEMO_VERSION = 16;
+export const DEMO_VERSION = 18;
 
 const ST = 0.22;   // slab thickness
 const BD = 0.38;   // beam depth below slab
@@ -132,14 +132,7 @@ export function buildDemoProject(typeId = 'saturated') {
     add({ shape: 'sphere', layer: 'site', lod: 3, level: null, type: 'tree', name: 'עץ', c: [x, 3, z], r: 1.4, props: { 'מין': 'זית (לדוגמה)' }, src: src('L-001') });
   }
 
-  // ---------------- foundation ----------------
-  X.forEach((x, a) => Z.forEach((z, b) => {
-    box({ layer: 'foundation', lod: 1, level: -1, type: 'pile_cap', name: `ראש כלונס ${XN[a]}${ZN[b]}`, c: [x, -ST - 0.45, z], s: [1.2, 0.9, 1.2], props: { 'בטון': 'ב-30', 'מידות': '120/120/90 ס"מ' }, src: src('S-101') });
-    cyl({ layer: 'foundation', lod: 2, level: -1, type: 'pile', name: `כלונס ${XN[a]}${ZN[b]}`, c: [x, -ST - 0.9 - 6, z], r: 0.3, len: 12, axis: 'y', props: { 'בטון': 'ב-30', 'קוטר': '60 ס"מ', 'אורך': "12 מ'" }, src: src('S-101') });
-  }));
-  Z.forEach((z, b) => { for (let k = 0; k < nx - 1; k++) box({ layer: 'foundation', lod: 1, level: -1, type: 'grade_beam', name: `קורת יסוד ציר ${ZN[b]}`, c: [(X[k] + X[k + 1]) / 2, -ST - 0.3, z], s: [X[k + 1] - X[k] - 1.2, 0.6, 0.4], props: { 'בטון': 'ב-30', 'חתך': '40/60' }, src: src('S-101') }); });
-  X.forEach((x, a) => { for (let k = 0; k < nz - 1; k++) box({ layer: 'foundation', lod: 1, level: -1, type: 'grade_beam', name: `קורת יסוד ציר ${XN[a]}`, c: [x, -ST - 0.3, (Z[k] + Z[k + 1]) / 2], s: [0.4, 0.6, Z[k + 1] - Z[k] - 1.2], props: { 'בטון': 'ב-30', 'חתך': '40/60' }, src: src('S-101') }); });
-  box({ layer: 'foundation', lod: 3, level: -1, type: 'blinding', name: 'בטון רזה', c: [W / 2, -ST - 0.93, D / 2], s: [W + 1.4, 0.05, D + 1.4], props: { 'עובי': '5 ס"מ', 'בטון': 'ב-15' }, src: src('S-101') });
+  // the foundation is drawn when the project opens (foundation.js), from the columns and the foundation type
 
   // ---------------- structure ----------------
   for (let i = 0; i <= NF; i++) box({ layer: 'structure', lod: 1, level: i, type: 'slab', name: i === 0 ? 'רצפת קרקע' : i === NF ? 'תקרת גג' : `תקרה מעל ${floorName(i - 1)}`,
@@ -328,6 +321,21 @@ export function buildDemoProject(typeId = 'saturated') {
     }
   }
 
+  // ---------------- lift and low voltage ----------------
+  if (hasCore) {
+    const lx = xc + 0.75, lz = D - 1.6, topY = e(NF) + 1.2;
+    box({ layer: 'lift', lod: 1, level: 0, type: 'lift_car', name: 'תא מעלית', c: [lx, 0.15 + 1.1, lz], s: [1.0, 2.2, 1.25], color: '#aab4bd', props: { 'עומס': '630 ק"ג, 8 נוסעים', 'מהירות': "1 מ'/שנייה" }, src: src('A-102') });
+    for (const dx of [-0.6, 0.6]) cyl({ layer: 'lift', lod: 2, level: null, type: 'lift_rail', name: 'מסילת מעלית', c: [lx + dx, (topY - 1.5) / 2, lz], r: 0.04, len: topY + 1.5, axis: 'y', color: '#4d5560', props: { 'סוג': 'מסילת T' }, src: src('A-102') });
+    for (const i of FLOORS) box({ layer: 'lift', lod: 2, level: i, type: 'lift_door', name: `דלת מעלית, ${floorName(i)}`, c: [lx, e(i) + 1.05, D - 2.9], s: [0.9, 2.1, 0.06], color: '#8a96a3', props: { 'סוג': 'דלת נירוסטה טלסקופית' }, src: src('A-102') });
+  }
+  for (const i of FLOORS) {
+    const b = e(i);
+    const cab = hasCore ? [xc + 1.66, b + 1.6, D - 0.6] : [W / 2 + 2.3, b + 1.6, z1 - 0.12];
+    box({ layer: 'lowv', lod: 1, level: i, type: 'comm_cabinet', name: `ארון תקשורת, ${floorName(i)}`, c: cab, s: hasCore ? [0.12, 0.6, 0.4] : [0.4, 0.6, 0.12], props: { 'תוכן': 'סיבים, טלוויזיה, אינטרקום' }, src: src('E-101') });
+    for (let k = 0; k < nx - 1; k++) box({ layer: 'lowv', lod: 2, level: i, type: 'data_point', name: `נקודת תקשורת, ${floorName(i)}`, c: [(X[k] + X[k + 1]) / 2 + 0.3, b + 0.3, 0.2], s: [0.12, 0.12, 0.05], color: '#8e5cc4', props: { 'סוג': 'RJ45 כפול' }, src: src('E-101') });
+  }
+  box({ layer: 'lowv', lod: 1, level: 0, type: 'intercom', name: 'אינטרקום בכניסה', c: [W / 2 + 1.0, 1.45, -0.16], s: [0.15, 0.25, 0.05], color: '#2b2f33', props: { 'סוג': 'אינטרקום וידאו' }, src: src('E-101') });
+
   // ---------------- plumbing ----------------
   if (wet) {
     for (const [x, r, nm, p] of [[0.6, 0.055, 'קולטן ביוב 110 מערב', 'ביוב'], [0.85, 0.02, 'צנרת מים קרים מערב', 'מים'], [W - 0.6, 0.055, 'קולטן ביוב 110 מזרח', 'ביוב'], [W - 0.85, 0.02, 'צנרת מים קרים מזרח', 'מים']]) {
@@ -448,7 +456,7 @@ export function buildDemoProject(typeId = 'saturated') {
 // invented names for the sample building's subcontractors
 const SUB_NAMES = {
   earth: 'עפר וחפירות', piles: 'כלונסאות הדרום', frame: 'שלד ובטון בע"מ', rebar: 'ברזל השרון', steel: 'פלדה ומבנים',
-  masonry: 'בנייה וגימור', waterproof: 'איטום פלוס', stone: 'אבן וחיפוי', aluminium: 'אלומיניום הצפון',
+  masonry: 'בנייה וגימור', waterproof: 'איטום פלוס', insul: 'בידוד וחיסכון', stone: 'אבן וחיפוי', aluminium: 'אלומיניום הצפון',
   electric: 'א.ב. חשמל', plumbing: 'צנרת הצפון', hvac: 'קור-אוויר', fire: 'מערכות כיבוי', lift: 'מעליות המרכז',
   lowv: 'תקשורת ואינטרקום', pa: 'מערכות שמע', plaster: 'טיח ושפכטל', tiling: 'ריצוף ואריחים', drywall: 'גבס ותקרות',
   carpentry: 'נגריית העמק', kitchen: 'מטבחים מוסדיים', metal: 'מסגריית הגליל', marble: 'שיש ומשטחים', paint: 'צבע וגמר',

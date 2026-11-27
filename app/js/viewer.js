@@ -164,7 +164,7 @@ export class Viewer {
     if (el.shape === 'box') {
       if (el.wire) {
         const g = new THREE.BoxGeometry(...el.s);
-        o = new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({ color: '#7b5ea7', ...common }));
+        o = new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({ color: el.color || '#7b5ea7', ...common }));
         g.dispose();
       } else {
         const m = this.mat(el);
@@ -337,6 +337,13 @@ export class Viewer {
 
   apply() {
     const { lods, hidden, isolate, highlight, selected, look } = this.state;
+    // the ground turns see-through when the foundation is shown, so you can look underground
+    const ground = this.helpers?.children[0];
+    if (ground?.material) {
+      const under = (lods.foundation || 0) > 0 && !this.walk;
+      ground.material.transparent = under; ground.material.opacity = under ? 0.28 : 1; ground.material.depthWrite = !under;
+      ground.material.needsUpdate = true;
+    }
     for (const [id, o] of this.objects) {
       const el = this.byId.get(id);
       let vis = isolate ? isolate.has(id) : (lods[el.layer] || 0) >= el.lod && this.levelVisible(el) && !hidden.has(id);

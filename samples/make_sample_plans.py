@@ -290,3 +290,17 @@ lp.text(860, 160, 'FGL = FINISHED GROUND LEVEL, EGL = EXISTING GROUND LEVEL', 7,
 lp.title('L-001', 'SITE DEVELOPMENT AND LEVELS', 'LANDSCAPE', 'A')
 write_pdf(os.path.join(here, 'L-001_site_levels.pdf'), lp)
 print('site written')
+
+# ---- foundation plan: bored piles under the columns; planted: no pile under C3 ----
+fp = Page(); fp.axes()
+for (n, x) in AX:
+    for (m, z) in AZ:
+        if (n, m) == ('C', '3'):
+            continue
+        fp.circle(x, z, 0.3)
+for k, line in enumerate(['FOUNDATION NOTES', '1. BORED PILES D=60 cm L=14 m, CAST IN SITU', '2. CONCRETE FOR FOUNDATIONS B-30',
+                          '3. PILE CAPS 120/120/90, GRADE BEAMS 40/60', '4. SUSPENDED GROUND SLAB ON CARDBOARD VOID FORMERS (SWELLING CLAY)']):
+    fp.text(860, 300 - k * 16, line, 9 if k else 10, raw=True)
+fp.title('S-101', 'FOUNDATION PLAN', 'STRUCTURAL', 'B')
+write_pdf(os.path.join(here, 'S-101_foundation.pdf'), fp)
+print('foundation written')
