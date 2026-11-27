@@ -19,8 +19,19 @@ export const LAYERS = [
     lods: ['יחידות', '+ תעלות', '+ מפזרים'] },
   { id: 'fire', name: 'כיבוי אש', color: '#d23c3c',
     lods: ['צנרת ראשית', '+ ראשי ספרינקלרים', '+ גלאים וארונות כיבוי'] },
-  { id: 'finishes', name: 'גמרים', color: '#c9b79c',
-    lods: ['ריצוף', '+ חיפוי בחדרים רטובים', '+ תקרות ביניים וחיפוי חוץ'] },
+  // finishes: one layer per trade, in the order they are built
+  { id: 'waterproof', name: 'איטום', color: '#3b4148', group: 'גמרים', maxLod: 2,
+    lods: ['גג', '+ רצפות חדרים רטובים'] },
+  { id: 'plaster', name: 'טיח', color: '#cfc8bb', group: 'גמרים', maxLod: 1,
+    lods: ['טיח על כל קירות הבלוקים'] },
+  { id: 'tiling', name: 'ריצוף וחיפוי', color: '#b9a586', group: 'גמרים', maxLod: 2,
+    lods: ['ריצוף', '+ חיפוי קירות בחדרים רטובים'] },
+  { id: 'drywall', name: 'גבס ותקרות', color: '#9fb0bf', group: 'גמרים', maxLod: 1,
+    lods: ['תקרות גבס ותקרות תלויות'] },
+  { id: 'paint', name: 'צבע', color: '#e8e1cf', group: 'גמרים', maxLod: 1,
+    lods: ['צבע פנים'] },
+  { id: 'facade', name: 'חיפוי חוץ', color: '#a89276', group: 'גמרים', maxLod: 1,
+    lods: ['אבן, טיח חוץ, חיפוי ומעקות גג'] },
   { id: 'interior', name: 'עיצוב פנים', color: '#a8744f',
     lods: ['מטבח וארונות קבועים', '+ ריהוט', '+ תאורה דקורטיבית'] },
   { id: 'rooms', name: 'חדרים וחללים', color: '#6a8caf', maxLod: 2,
@@ -32,5 +43,6 @@ export const LAYER_BY_ID = Object.fromEntries(LAYERS.map(l => [l.id, l]));
 // Default view: the "skeleton" first, like starting with bones.
 export const DEFAULT_LODS = {
   site: 1, foundation: 1, structure: 2, rebar: 0, walls: 1,
-  electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0, interior: 0, rooms: 0,
+  electric: 0, plumbing: 0, hvac: 0, fire: 0,
+  waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0, interior: 0, rooms: 0,
 };

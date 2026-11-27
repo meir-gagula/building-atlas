@@ -71,7 +71,7 @@ export function tradesOfElement(el) {
   if (L === 'hvac') return ['hvac'];
   if (L === 'fire') return ['fire'];
   if (L === 'walls') {
-    if (t === 'wall') return /מסך|זכוכית/.test(el.props?.['סוג'] || '') ? ['aluminium'] : ['masonry', 'plaster', 'paint'];
+    if (t === 'wall') return /מסך|זכוכית/.test(el.props?.['סוג'] || '') ? ['aluminium'] : ['masonry']; // plaster and paint are their own layers
     if (t === 'window') return ['aluminium'];
     if (t === 'door') return /אלומיניום|הזזה|ויטרינה|מסך/.test(el.props?.['סוג'] || '') ? ['aluminium'] : ['carpentry'];
     if (t === 'railing') return /זכוכית/.test(el.name) ? ['aluminium'] : ['metal'];
@@ -84,6 +84,15 @@ export function tradesOfElement(el) {
     if (t === 'kitchen_sink') return ['marble'];
     if (t === 'deco_light') return ['electric'];
     return []; // loose furniture: supplied by the owner, not a subcontractor
+  }
+  if (L === 'waterproof') return ['waterproof'];
+  if (L === 'plaster') return ['plaster'];
+  if (L === 'paint') return ['paint'];
+  if (L === 'tiling') return ['tiling'];
+  if (L === 'drywall') return ['drywall'];
+  if (L === 'facade') {
+    const m = el.mat || '';
+    return /render|plaster/i.test(m) ? ['plaster', 'paint'] : /spandrel|metal|glass/i.test(m) ? ['aluminium'] : ['stone'];
   }
   if (L === 'finishes') {
     if (t === 'flooring') return /רטוב/.test(el.name) ? ['waterproof', 'tiling'] : ['tiling'];

@@ -3,6 +3,7 @@ import { LAYERS, LAYER_BY_ID, DEFAULT_LODS } from './layers.js';
 import { runChecks, SEVERITY, missingInfo } from './checks.js';
 import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete, readSheetIndex, readSiteLevels } from './sheetdata.js';
 import { groundElements } from './ground.js';
+import { splitFinishes, coatElements } from './finishes.js';
 import { handoverItems, INSPECTIONS, INSP_STATUS, inspOf, packData } from './workflow.js';
 import { ROOM_RE, roomNameOf, detectRooms, roomElements, furnish, insideRoom } from './rooms.js';
 import { PACKAGES, TRADE_BY_ID, tradesFor, tradesOfElement, STATUS, matrixColumns, shortName, cellOf, statusOf, blockersOf, elementStatus } from './trades.js';
@@ -68,8 +69,9 @@ async function loadProject(id) {
   // older projects named the trade in free text: link it to the structured list where the name matches
   for (const s of P.subs) if (!s.tradeId) s.tradeId = tradesFor(P, profileOf(P)).find(t => t.name.includes(s.trade) || (s.trade || '').includes(t.name.split(' ')[0]))?.id || null;
   // ground markers and surfaces are drawn from the levels read (not stored as elements)
-  P.elements = P.elements.filter(e => !String(e.id).startsWith('ground-'));
-  P.elements = P.elements.concat(groundElements(P));
+  P.elements = P.elements.filter(e => !/^(ground|coat)-/.test(String(e.id)));
+  splitFinishes(P.elements); // finishes: a layer per trade
+  P.elements = P.elements.concat(groundElements(P), coatElements(P.elements));
   for (const el of P.elements) el.trades = tradesOfElement(el);
   localStorage.setItem('cp_last', id);
   selected = null; activeIssue = null;
@@ -103,12 +105,13 @@ document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click
 
 // ---------------- layers tab ----------------
 const PRESETS = [
-  ['שלד', { site: 1, foundation: 2, structure: 3, rebar: 0, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0 }],
-  ['שלד וברזל', { site: 0, foundation: 1, structure: 1, rebar: 3, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0 }],
-  ['מערכות', { site: 0, foundation: 0, structure: 2, rebar: 0, walls: 0, electric: 3, plumbing: 3, hvac: 3, fire: 3, finishes: 0 }],
-  ['בניין מלא', { site: 3, foundation: 1, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 2, fire: 2, finishes: 3 }],
-  ['חדרים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 1, electric: 0, plumbing: 0, hvac: 0, fire: 0, finishes: 0, interior: 0, rooms: 1 }],
-  ['עיצוב פנים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 0, fire: 0, finishes: 1, interior: 3, rooms: 0 }],
+  ['שלד', { site: 1, foundation: 2, structure: 3, rebar: 0, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0 }],
+  ['שלד וברזל', { site: 0, foundation: 1, structure: 1, rebar: 3, walls: 0, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0 }],
+  ['מערכות', { site: 0, foundation: 0, structure: 2, rebar: 0, walls: 0, electric: 3, plumbing: 3, hvac: 3, fire: 3, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0 }],
+  ['בניין מלא', { site: 3, foundation: 1, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 2, fire: 2, waterproof: 1, plaster: 0, tiling: 2, drywall: 1, paint: 1, facade: 1 }],
+  ['גמרים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 1, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 2, plaster: 1, tiling: 2, drywall: 1, paint: 0, facade: 0, interior: 0, rooms: 0 }],
+  ['חדרים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 1, electric: 0, plumbing: 0, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 0, drywall: 0, paint: 0, facade: 0, interior: 0, rooms: 1 }],
+  ['עיצוב פנים', { site: 0, foundation: 0, structure: 1, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 0, fire: 0, waterproof: 0, plaster: 0, tiling: 2, drywall: 0, paint: 1, facade: 0, interior: 3, rooms: 0 }],
 ];
 
 function renderLayers() {
@@ -116,7 +119,7 @@ function renderLayers() {
   t.innerHTML = `
     <div class="search"><input id="findEl" type="search" placeholder="חיפוש רכיב: עמוד C2, קורה, שקע..." autocomplete="off"><div id="findRes"></div></div>
     <div class="presets">${PRESETS.map(([n], k) => `<button data-preset="${k}" class="chip">${n}</button>`).join('')}</div>
-    <ul class="layers">${LAYERS.map(l => `
+    <ul class="layers">${LAYERS.map((l, i) => `${l.group && LAYERS[i - 1]?.group !== l.group ? `<li class="lgroup"><b>${esc(l.group)}</b><small>כל שכבה נבנית ע"י קבלן אחר, לפי סדר העבודה</small></li>` : ''}
       <li>
         <div class="lrow ${lods[l.id] ? '' : 'off'}">
           <button class="ltoggle" data-toggle="${l.id}" aria-pressed="${!!lods[l.id]}" style="--c:${l.color}">
@@ -166,7 +169,7 @@ function showTrades(set, label) {
   if (set) {
     const layers = new Set(P.elements.filter(e => (e.trades || []).some(t => set.has(t))).map(e => e.layer));
     lods = Object.fromEntries(LAYERS.map(l => [l.id, layers.has(l.id) ? 3 : 0]));
-  } else lods = { ...DEFAULT_LODS, walls: 3, finishes: 1 };
+  } else lods = { ...DEFAULT_LODS, walls: 3, tiling: 1 };
   renderLayers();
   applyProgress();
 }
@@ -660,7 +663,7 @@ function roomSection(el) {
   const trades = [...new Set(inside.flatMap(e => e.trades || []))].filter(id => TRADE_BY_ID[id]);
   const ids = new Set(inside.map(e => e.id));
   const iss = issues.filter(i => !P.dismissed[issueKey(i)] && i.elements.some(id => ids.has(id)));
-  const fin = inside.filter(e => e.layer === 'finishes').map(e => e.props?.['ריצוף'] || e.props?.['חיפוי'] || e.props?.['סוג']).filter(Boolean);
+  const fin = inside.filter(e => ['tiling', 'plaster', 'paint', 'drywall', 'waterproof'].includes(e.layer)).map(e => e.props?.['ריצוף'] || e.props?.['חיפוי'] || e.props?.['סוג']).filter(Boolean);
   return `<div class="rel"><b>ממה החדר בנוי ומה עובר בו</b>${Object.entries(byLayer).map(([l, a]) =>
       `<button class="issue-link" data-roomlayer="${l}"><span class="sw" style="background:${LAYER_BY_ID[l]?.color}"></span>${esc(LAYER_BY_ID[l]?.name || l)}<small>${a.length} רכיבים</small></button>`).join('')}</div>
     ${fin.length ? `<p class="mini"><b>גמרים:</b> ${esc([...new Set(fin)].join(', '))}</p>` : ''}
@@ -701,7 +704,7 @@ function walkInto(target) {
   const elev = P.levels.find(l => l.i === lv)?.elev ?? 0;
   const floorTop = Math.max(elev, ...P.elements.filter(e => e.level === lv && e.type === 'flooring' && e.c).map(e => e.c[1] + e.s[1] / 2));
   walkSaved ||= { lods: { ...lods }, floor: $('#floorSel').value, cutY: $('#cutYOn').checked, cutX: $('#cutXOn').checked };
-  lods = { site: 0, foundation: 0, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 3, fire: 3, finishes: 3, interior: 3, rooms: 0 };
+  lods = { site: 0, foundation: 0, structure: 3, rebar: 0, walls: 3, electric: 2, plumbing: 2, hvac: 3, fire: 3, waterproof: 0, plaster: 1, tiling: 2, drywall: 1, paint: 1, facade: 0, interior: 3, rooms: 0 };
   $('#cutYOn').checked = false; $('#cutXOn').checked = false; applyCut();
   selected = null; activeIssue = null;
   viewer.set({ lods, floor: { mode: 'walk', n: lv }, isolate: null, highlight: null, selected: null });
