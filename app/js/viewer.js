@@ -182,6 +182,21 @@ export class Viewer {
         : new THREE.LineBasicMaterial({ color, ...common });
       o = new THREE.Line(g, m);
       if (el.dashed) o.computeLineDistances();
+    } else if (el.shape === 'terrain') {
+      // ground surface from a height grid (x along columns, z along rows)
+      const { x0, x1, z0, z1, nx, nz, h } = el.grid;
+      const pos = [], idx = [];
+      for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) pos.push(x0 + (x1 - x0) * i / nx, h[j * (nx + 1) + i] - 0.02, z0 + (z1 - z0) * j / nz);
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+        idx.push(a, c, b, b, c, d);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(idx); g.computeVertexNormals();
+      const op = el.opacity ?? 1;
+      o = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: el.color, roughness: 1, side: THREE.DoubleSide, wireframe: !!el.wire,
+        transparent: op < 1, opacity: op, ...common }));
     } else if (el.shape === 'grid') {
       const v = [];
       for (let x = el.x0; x <= el.x1 + 1e-6; x += el.step) v.push(x, el.y, el.z0, x, el.y, el.z1);
@@ -309,6 +324,8 @@ export class Viewer {
     for (const [id, o] of this.objects) {
       const el = this.byId.get(id);
       let vis = isolate ? isolate.has(id) : (lods[el.layer] || 0) >= el.lod && this.levelVisible(el) && !hidden.has(id);
+      // a work package: only elements that one of its trades builds or finishes
+      if (vis && !isolate && this.state.trades) vis = (el.trades || []).some(t => this.state.trades.has(t));
       if (!isolate && highlight && highlight.has(id)) vis = !hidden.has(id);
       o.visible = vis;
       if (!vis) continue;
@@ -326,6 +343,13 @@ export class Viewer {
         mat.color.copy(flat ? u.flat : u.base);
         if (mat.emissive) mat.emissive.copy(u.emis);
         let op = u.op;
+        // progress colours: flat paint, like the coloured systems in an anatomy atlas
+        const sc = this.state.statusColors;
+        if (sc && sc.has(id) && !u.alpha && !(highlight && highlight.has(id))) {
+          mat.map = null; mat.bumpMap = null; u.curFlat = 'status'; mat.needsUpdate = true;
+          mat.color.set(sc.get(id)); if (mat.emissive) mat.emissive.set(sc.get(id)).multiplyScalar(0.12);
+          op = Math.max(op, 0.92);
+        }
         if (highlight && !isolate) {
           if (highlight.has(id)) { const hc = this.state.hlColor ? new THREE.Color(this.state.hlColor) : ISSUE; mat.color.copy(hc); if (mat.emissive) mat.emissive.copy(hc).multiplyScalar(0.35); op = 1; mat.map = null; u.curFlat = 'hl'; }
           else op = Math.min(op, 0.12);

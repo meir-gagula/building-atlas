@@ -1,7 +1,10 @@
 import { Viewer } from './viewer.js';
 import { LAYERS, LAYER_BY_ID, DEFAULT_LODS } from './layers.js';
 import { runChecks, SEVERITY, missingInfo } from './checks.js';
-import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete } from './sheetdata.js';
+import { readSchedule, readLevels, readNotes, readSection, readSpecPage, specFor, specConcrete, readSheetIndex, readSiteLevels } from './sheetdata.js';
+import { groundElements } from './ground.js';
+import { PACKAGES, TRADE_BY_ID, tradesFor, tradesOfElement, STATUS, matrixColumns, shortName, cellOf, statusOf, blockersOf, elementStatus } from './trades.js';
+import { fileStatus, NEED_NAME, TYPE_COUNTS } from './projectFile.js';
 import { buildDemoProject, DEMO_VERSION } from './demo.js';
 import * as store from './store.js';
 import { readPlan, renderPage } from './plans.js';
@@ -49,22 +52,33 @@ async function refreshProjectList() {
 
 async function loadProject(id) {
   P = await store.getProject(id);
-  P.tasks ||= []; P.subs ||= []; P.dismissed ||= {}; P.checklists ||= {};
+  P.tasks ||= []; P.subs ||= []; P.dismissed ||= {}; P.checklists ||= {}; P.progress ||= {};
   if (P.demo && P.demoVersion !== DEMO_VERSION) {
     // the demo building was improved: rebuild it, keep the user's own work
     const fresh = buildDemoProject(P.buildingType);
     Object.assign(P, { buildingType: fresh.buildingType, elements: fresh.elements, levels: fresh.levels, notes: fresh.notes, axes: fresh.axes,
-      sheets: [...fresh.sheets, ...P.sheets.filter(s => s.uploaded)], demoVersion: DEMO_VERSION });
+      site: fresh.site, sheets: [...fresh.sheets, ...P.sheets.filter(s => s.uploaded)], demoVersion: DEMO_VERSION });
+    // the old sample had 4 subcontractors without a trade: give it the full list
+    if (!P.subs.some(s => s.tradeId) && P.subs.every(s => /^s\d$/.test(s.id))) P.subs = fresh.subs;
+    if (!Object.keys(P.progress).length) P.progress = fresh.progress;
     await store.saveProject(P);
   }
+  // older projects named the trade in free text: link it to the structured list where the name matches
+  for (const s of P.subs) if (!s.tradeId) s.tradeId = tradesFor(P, profileOf(P)).find(t => t.name.includes(s.trade) || (s.trade || '').includes(t.name.split(' ')[0]))?.id || null;
+  // ground markers and surfaces are drawn from the levels read (not stored as elements)
+  P.elements = P.elements.filter(e => !String(e.id).startsWith('ground-'));
+  P.elements = P.elements.concat(groundElements(P));
+  for (const el of P.elements) el.trades = tradesOfElement(el);
   localStorage.setItem('cp_last', id);
   selected = null; activeIssue = null;
   viewer.state.hidden = new Set(P.hidden || []);
   viewer.load(P);
   viewer.home();
-  viewer.set({ lods, isolate: null, highlight: null, selected: null });
+  viewer.set({ lods, isolate: null, highlight: null, selected: null, trades: null, statusColors: null });
+  prog = { on: false, trades: null, label: null };
   rerunChecks();
-  renderFloorSel(); renderLayers(); renderTasks(); renderPlans(); renderCard();
+  renderFloorSel(); renderLayers(); renderTrades(); renderTasks(); renderPlans(); renderCard();
+  syncProgBtn();
   await refreshProjectList();
   const b = $('#banner');
   b.hidden = !P.demo;
@@ -136,6 +150,182 @@ function renderLayers() {
   });
 }
 
+// ---------------- subcontractors: packages, floor matrix, progress colours ----------------
+let prog = { on: false, trades: null, label: null };
+const activeTrades = () => tradesFor(P, profileOf(P));
+const subOf = tradeId => P.subs.find(s => s.tradeId === tradeId);
+const keyOfEl = e => e.layer === 'site' ? 'site' : String(e.level);
+
+// Show only these trades' elements, at full detail, in the model.
+function showTrades(set, label) {
+  prog.trades = set; prog.label = label;
+  if (set) {
+    const layers = new Set(P.elements.filter(e => (e.trades || []).some(t => set.has(t))).map(e => e.layer));
+    lods = Object.fromEntries(LAYERS.map(l => [l.id, layers.has(l.id) ? 3 : 0]));
+  } else lods = { ...DEFAULT_LODS, walls: 3, finishes: 1 };
+  renderLayers();
+  applyProgress();
+}
+
+function applyProgress() {
+  let colors = null;
+  if (prog.on) {
+    const cols = matrixColumns(P);
+    colors = new Map();
+    for (const el of P.elements) {
+      const s = elementStatus(P, el, cols, prog.trades);
+      if (s) colors.set(el.id, STATUS[s].color);
+    }
+  }
+  viewer.set({ lods, trades: prog.trades, statusColors: colors });
+  syncProgBtn();
+}
+
+function syncProgBtn() {
+  const b = $('#progBtn');
+  b.setAttribute('aria-pressed', prog.on);
+  b.textContent = prog.on ? 'מראה אמיתי' : 'צבע לפי התקדמות';
+  const lg = $('#progLegend');
+  if (lg) lg.hidden = !prog.on;
+}
+$('#progBtn').addEventListener('click', () => { prog.on = !prog.on; applyProgress(); renderTrades(); });
+
+function showFloor(col) {
+  const sel = $('#floorSel');
+  if (col.kind === 'site') { sel.value = 'all'; lods = { ...lods, site: 3 }; }
+  else { sel.value = `only:${col.level}`; if (![...sel.options].some(o => o.value === sel.value)) sel.value = 'all'; }
+  viewer.set({ floor: sel.value === 'all' ? { mode: 'all', n: 0 } : { mode: 'only', n: col.level } });
+}
+
+function renderTrades() {
+  const t = $('#tab-trades');
+  const active = activeTrades();
+  const cols = matrixColumns(P);
+  const pkgSel = t.dataset.pkg || 'all';
+  const shown = active.filter(x => pkgSel === 'all' || x.pkg === pkgSel);
+  const counts = TYPE_COUNTS[profileOf(P).id];
+  const cell = (tr, c) => {
+    if (!tr.scope.includes(c.kind)) return '<td class="na" aria-hidden="true"></td>';
+    const st = statusOf(P, tr.id, c.key);
+    const bl = st !== 'none' && blockersOf(P, tr, c.key, active).length;
+    const note = cellOf(P, tr.id, c.key)?.note;
+    return `<td><button class="cell st-${st}${bl ? ' warn' : ''}" data-t="${tr.id}" data-k="${c.key}" aria-label="${esc(tr.name)}, ${esc(c.name)}: ${STATUS[st].name}${bl ? ', נכנס לפני שהקודמים אושרו' : ''}" title="${esc(c.name)}: ${STATUS[st].name}${note ? ' · ' + esc(note) : ''}">${bl ? '!' : ''}</button></td>`;
+  };
+  t.innerHTML = `
+    <p class="hint">כל קבלן מנוהל בנפרד. החבילות רק מקבצות אותם לתצוגה: לחיצה על חבילה מציגה במודל רק את הרכיבים שלה. ב${esc(profileOf(P).name)} יש בדרך כלל ${counts ? counts[1] : '?'} קבלני משנה.</p>
+    <div class="presets" role="group" aria-label="חבילות עבודה">
+      <button class="chip ${pkgSel === 'all' ? 'on' : ''}" data-pkg="all">הכול</button>
+      ${PACKAGES.filter(p => active.some(x => x.pkg === p.id)).map(p => `<button class="chip ${pkgSel === p.id ? 'on' : ''}" data-pkg="${p.id}">${esc(p.name)}</button>`).join('')}
+    </div>
+    <div class="row"><label class="inline-check"><input type="checkbox" id="progOn" ${prog.on ? 'checked' : ''}> לצבוע את המודל לפי התקדמות</label></div>
+    <div class="legend" aria-label="מקרא">${Object.entries(STATUS).map(([k, s]) => `<span><i class="st-${k}"></i>${s.name}</span>`).join('')}<span><i class="st-work warn">!</i>נכנס לפני שהקודם אושר</span></div>
+    <div class="matrix-wrap"><table class="matrix">
+      <thead><tr><th class="tname">קבלן משנה</th>${cols.map(c => `<th><button class="colh" data-col="${c.key}" title="להציג במודל: ${esc(c.name)}">${esc(shortName(c))}</button></th>`).join('')}</tr></thead>
+      <tbody>${PACKAGES.map(p => {
+        const rows = shown.filter(x => x.pkg === p.id);
+        if (!rows.length) return '';
+        return `<tr class="pkg"><th colspan="${cols.length + 1}"><button class="pkgh" data-pkg="${p.id}">${esc(p.name)}</button></th></tr>` + rows.map(tr => {
+          const s = subOf(tr.id);
+          return `<tr><th class="tname"><button class="trh" data-trade="${tr.id}">${esc(tr.name)}<small>${s ? esc(s.name) : 'לא שויך קבלן'}</small></button></th>${cols.map(c => cell(tr, c)).join('')}</tr>`;
+        }).join('');
+      }).join('')}</tbody>
+    </table></div>
+    <p class="hint">לחיצה על משבצת: עדכון מצב, הערה, הגיליונות של הקבלן ושליחה אליו. לחיצה על כותרת קומה: הצגת הקומה במודל. לחיצה על שם קבלן: רק הרכיבים שלו.</p>
+    <div class="row"><button id="subsBtn2" class="ghost">רשימת הקבלנים וטלפונים (${P.subs.length})</button>${prog.trades ? `<button id="tradesAll" class="ghost">להציג את כל הבניין</button>` : ''}</div>`;
+  t.querySelectorAll('[data-pkg]').forEach(b => b.onclick = () => {
+    const id = b.dataset.pkg;
+    t.dataset.pkg = id;
+    showTrades(id === 'all' ? null : new Set(active.filter(x => x.pkg === id).map(x => x.id)), id === 'all' ? null : PACKAGES.find(p => p.id === id).name);
+    renderTrades();
+  });
+  t.querySelectorAll('[data-trade]').forEach(b => b.onclick = () => {
+    const tr = TRADE_BY_ID[b.dataset.trade];
+    if (!P.elements.some(e => (e.trades || []).includes(tr.id))) { toast(`ל${tr.name} אין עדיין רכיבים במודל. הם יופיעו כשתועלה תוכנית שמראה את העבודה שלהם.`); return; }
+    showTrades(new Set([tr.id]), tr.name); renderTrades();
+  });
+  t.querySelectorAll('[data-col]').forEach(b => b.onclick = () => {
+    if (!prog.on) { prog.on = true; applyProgress(); }
+    showFloor(cols.find(c => c.key === b.dataset.col)); renderTrades();
+    viewer.focus(P.elements.filter(e => keyOfEl(e) === b.dataset.col && (!prog.trades || (e.trades || []).some(x => prog.trades.has(x)))).map(e => e.id));
+  });
+  t.querySelectorAll('.cell').forEach(b => b.onclick = () => cellForm(b.dataset.t, b.dataset.k));
+  t.querySelector('#progOn').onchange = e => { prog.on = e.target.checked; applyProgress(); };
+  t.querySelector('#subsBtn2').onclick = subsForm;
+  const all = t.querySelector('#tradesAll');
+  if (all) all.onclick = () => { t.dataset.pkg = 'all'; showTrades(null); renderTrades(); };
+}
+
+function toast(msg) {
+  const b = $('#toast');
+  b.hidden = false; b.textContent = msg;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { b.hidden = true; }, 5000);
+}
+
+// One cell of the matrix: a trade on a floor.
+function cellForm(tradeId, key) {
+  const tr = TRADE_BY_ID[tradeId];
+  const cols = matrixColumns(P);
+  const col = cols.find(c => c.key === key);
+  const cur = cellOf(P, tradeId, key) || { s: 'none' };
+  const sub = subOf(tradeId);
+  const bl = blockersOf(P, tr, key, activeTrades());
+  const discs = Object.entries(DISC_TRADES).filter(([, ts]) => ts.includes(tradeId)).map(([d]) => d);
+  const sheets = latestSheets().filter(s => discs.includes(s.disc));
+  const b = $('#modalBody');
+  let s = cur.s;
+  const draw = () => {
+    b.innerHTML = `
+      <div class="mhead"><h3>${esc(tr.name)}, ${esc(col.name)}</h3><button class="x" aria-label="סגירה">×</button></div>
+      <p class="muted">${sub ? `${esc(sub.name)}${sub.phone ? `, <span dir="ltr">${esc(sub.phone)}</span>` : ''}` : 'לא שויך קבלן. אפשר לשייך ברשימת הקבלנים.'}${tr.after.length ? `. נכנס אחרי: ${tr.after.map(a => TRADE_BY_ID[a]?.name).filter(Boolean).join(', ')}` : ''}</p>
+      ${bl.length ? `<div class="blockers"><b>עוד לא אושרו בקומה הזו:</b> ${bl.map(x => `${esc(TRADE_BY_ID[x].name)} (${STATUS[statusOf(P, x, key)].name})`).join(', ')}. כדאי לעשות קבלת שטח לפני שהקבלן נכנס.</div>` : ''}
+      <div class="status-pick" role="radiogroup" aria-label="מצב">${Object.entries(STATUS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === s}" data-s="${k}" class="spick ${k === s ? 'on' : ''}"><i class="st-${k}"></i>${x.name}</button>`).join('')}</div>
+      <label class="form">הערה <textarea id="cNote" rows="2" placeholder="למשל: חסרים שני חלונות בדירה הצפונית">${esc(cur.note || '')}</textarea></label>
+      ${cur.log?.length ? `<details><summary>היסטוריה (${cur.log.length})</summary><ul class="log">${cur.log.slice().reverse().map(([d, x]) => `<li>${esc(new Date(d).toLocaleDateString('he-IL'))}: ${esc(STATUS[x]?.name || x)}</li>`).join('')}</ul></details>` : ''}
+      ${sheets.length ? `<div class="rel"><b>הגיליונות של הקבלן (גרסה אחרונה)</b>${sheets.map(x => `<div class="mini"><span dir="ltr">${esc(x.no || '')}</span> ${esc(x.title || '')}, גרסה ${esc(x.rev || '?')}</div>`).join('')}</div>` : ''}
+      <div class="actions">
+        <button id="cSave" class="accent">שמירה</button>
+        <button id="cShow" class="ghost">הצגה במודל</button>
+        ${sub?.phone ? `<a class="btn ghost" target="_blank" rel="noopener" id="cWa">WhatsApp לקבלן</a>` : ''}
+      </div>`;
+    b.querySelector('.x').onclick = () => $('#modal').close();
+    b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { s = x.dataset.s; const n = b.querySelector('#cNote').value; cur.note = n; draw(); });
+    const wa = b.querySelector('#cWa');
+    if (wa) wa.href = waLink(sub.phone, `${tr.name}, ${col.name}: ${STATUS[s].name}\n${b.querySelector('#cNote').value || ''}\n${sheets.length ? 'גיליונות עדכניים: ' + sheets.map(x => `${x.no} גרסה ${x.rev || '?'}`).join(', ') + '\n' : ''}(${P.name})`);
+    b.querySelector('#cSave').onclick = () => {
+      const note = b.querySelector('#cNote').value.trim();
+      const prev = cellOf(P, tradeId, key);
+      const log = [...(prev?.log || [])];
+      if ((prev?.s || 'none') !== s) log.push([new Date().toISOString(), s]);
+      ((P.progress ||= {})[tradeId] ||= {})[key] = { s, d: new Date().toISOString().slice(0, 10), ...(note ? { note } : {}), ...(log.length ? { log } : {}) };
+      persist(); $('#modal').close(); rerunChecks(); renderTrades(); applyProgress(); renderCard();
+    };
+    b.querySelector('#cShow').onclick = () => {
+      $('#modal').close();
+      if (!P.elements.some(e => (e.trades || []).includes(tradeId))) { toast(`ל${tr.name} אין עדיין רכיבים במודל.`); return; }
+      prog.on = true; showTrades(new Set([tradeId]), tr.name); showFloor(col); renderTrades();
+      viewer.focus(P.elements.filter(e => (e.trades || []).includes(tradeId) && keyOfEl(e) === key).map(e => e.id));
+    };
+  };
+  draw();
+  $('#modal').showModal();
+}
+
+// Which trades each discipline's sheets belong to (the architects: every sheet has an owner on site).
+const DISC_TRADES = {
+  'אדריכלות': ['masonry', 'aluminium', 'stone', 'plaster', 'tiling', 'drywall', 'carpentry', 'metal', 'paint', 'marble', 'waterproof', 'kitchen'],
+  'קונסטרוקציה': ['earth', 'piles', 'frame', 'rebar', 'steel'],
+  'חשמל': ['electric', 'lowv', 'pa'], 'אינסטלציה': ['plumbing'], 'מיזוג אוויר': ['hvac'], 'כיבוי אש': ['fire'], 'בטיחות': ['fire'],
+  'פיתוח': ['landscape', 'shade', 'pool'], 'מפרט': [],
+};
+function latestSheets() {
+  const by = {};
+  for (const s of P.sheets) {
+    const k = s.no || s.id;
+    if (!by[k] || (s.date || '') > (by[k].date || '')) by[k] = s;
+  }
+  return Object.values(by);
+}
+
 // ---------------- floors and cuts ----------------
 function renderFloorSel() {
   const opts = [['all', 'כל הבניין']];
@@ -169,7 +359,9 @@ $('#estBtn').addEventListener('click', e => {
 });
 $('#restoreAll').addEventListener('click', () => {
   P.hidden = []; viewer.state.hidden = new Set(); activeIssue = null;
-  viewer.set({ isolate: null, highlight: null });
+  prog.trades = null; const tt = $('#tab-trades'); if (tt) tt.dataset.pkg = 'all';
+  viewer.set({ isolate: null, highlight: null, trades: null });
+  renderTrades();
   persist(); renderIssues(); renderCard();
 });
 
@@ -214,6 +406,13 @@ function renderCardInner() {
       <div><b>מקור:</b> תוכנית ${esc(el.src?.sheet || '—')}${el.src?.rev ? `, גרסה ${esc(el.src.rev)}` : ''}${sheet ? ` (${esc(sheet.title)})` : ''}</div>
       <div><b>ודאות:</b> ${esc(el.src?.conf || 'לא ידוע')}</div>
     </div>
+    ${(() => {
+      const ts = (el.trades || []).filter(id => TRADE_BY_ID[id]);
+      if (!ts.length) return '';
+      const key = el.layer === 'site' ? 'site' : String(el.level);
+      return `<div class="rel"><b>${ts.length > 1 ? 'קבלנים, לפי סדר העבודה' : 'קבלן'}</b>${ts.map(id => { const st = statusOf(P, id, key), s = subOf(id);
+        return `<button class="issue-link trade-link" data-cell="${id}" data-key="${key}"><i class="dot st-${st}"></i>${esc(TRADE_BY_ID[id].name)}${s ? `, ${esc(s.name)}` : ''}<small>${STATUS[st].name}</small></button>`; }).join('')}</div>`;
+    })()}
     ${(() => { const cl = specFor(el, P.spec); return cl.length ? `<div class="rel"><b>מפרט טכני (${esc(P.specSheet || '')})</b>${cl.map(c => `<button class="issue-link" data-clause="${esc(c.num)}"><span dir="ltr">${esc(c.num)}</span> ${esc(c.title)}</button>`).join('')}</div>` : ''; })()}
     ${related.length ? `<div class="rel"><b>התראות על הרכיב (${related.length})</b>${related.map(i => `<button class="issue-link sev-${i.severity}" data-issue="${i.id}">${esc(i.title)}</button>`).join('')}</div>` : ''}
     ${tasks.length ? `<div class="rel"><b>משימות (${tasks.length})</b>${tasks.map(t => `<div class="mini">${esc(KINDS[t.kind])}: ${esc(t.title)}, ${esc(t.status)}</div>`).join('')}</div>` : ''}
@@ -226,6 +425,7 @@ function renderCardInner() {
     </div>`;
   c.querySelector('.x').onclick = () => { selectElement(null); };
   c.querySelectorAll('[data-issue]').forEach(b => b.onclick = () => openIssue(b.dataset.issue));
+  c.querySelectorAll('[data-cell]').forEach(b => b.onclick = () => cellForm(b.dataset.cell, b.dataset.key));
   c.querySelectorAll('[data-clause]').forEach(b => b.onclick = () => {
     const cl = P.spec.find(x => x.num === b.dataset.clause);
     $('#modalBody').innerHTML = `<div class="mhead"><h3>סעיף <span dir="ltr">${esc(cl.num)}</span></h3><button class="x" aria-label="סגירה">×</button></div>
@@ -403,7 +603,7 @@ function taskForm(pre = {}) {
     <form id="tf" class="form">
       <label>סוג <select name="kind">${Object.entries(KINDS).map(([k, n]) => `<option value="${k}" ${k === (pre.kind || 'task') ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label>כותרת <input name="title" required value="${esc(pre.title || '')}"></label>
-      <label>למי <select name="subId"><option value="">${pre.kind === 'rfi' ? 'מתכנן (לכתוב למטה)' : 'לבחור קבלן'}</option>${P.subs.map(s => `<option value="${s.id}">${esc(s.name)} (${esc(s.trade)})</option>`).join('')}</select></label>
+      <label>למי <select name="subId"><option value="">${pre.kind === 'rfi' ? 'מתכנן (לכתוב למטה)' : 'לבחור קבלן'}</option>${P.subs.map(s => `<option value="${s.id}">${esc(s.name)} (${esc(TRADE_BY_ID[s.tradeId]?.name || s.trade || '')})</option>`).join('')}</select></label>
       <label>או שם המתכנן או האחראי <input name="assignee" value="${esc(pre.assignee || '')}"></label>
       <label>תאריך יעד <input name="due" type="date"></label>
       <label>פירוט <textarea name="notes" rows="4">${esc(pre.notes || '')}</textarea></label>
@@ -431,16 +631,22 @@ function subsForm() {
   const draw = () => {
     b.innerHTML = `
       <div class="mhead"><h3>קבלני משנה</h3><button class="x" aria-label="סגירה">×</button></div>
-      <ul class="subs">${P.subs.map(s => `<li><b>${esc(s.name)}</b>, ${esc(s.trade)}, <span dir="ltr">${esc(s.phone || 'אין טלפון')}</span> <button class="ghost danger" data-del="${s.id}">הסרה</button></li>`).join('')}</ul>
+      <p class="hint">הטלפון משמש לשליחה ב-WhatsApp. הוא נשמר רק במכשיר הזה.</p>
+      <ul class="subs">${P.subs.map(s => `<li><b>${esc(s.name)}</b>, ${esc(TRADE_BY_ID[s.tradeId]?.name || s.trade || 'בלי תחום')}
+        <input class="phone" data-phone="${s.id}" value="${esc(s.phone || '')}" placeholder="טלפון" inputmode="tel" dir="ltr" aria-label="טלפון של ${esc(s.name)}">
+        <button class="ghost danger" data-del="${s.id}">הסרה</button></li>`).join('')}</ul>
       <form id="sf" class="form inline">
-        <input name="name" placeholder="שם" required><input name="trade" placeholder="תחום (חשמל, טיח...)" required>
+        <input name="name" placeholder="שם הקבלן" required>
+        <select name="tradeId" required aria-label="תחום"><option value="">תחום</option>${activeTrades().map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>
         <input name="phone" placeholder="טלפון" inputmode="tel" dir="ltr"><button type="submit">הוספה</button>
       </form>`;
-    b.querySelector('.x').onclick = () => { $('#modal').close(); renderTasks(); };
+    b.querySelector('.x').onclick = () => { $('#modal').close(); renderTasks(); renderTrades(); };
     b.querySelectorAll('[data-del]').forEach(x => x.onclick = () => { P.subs = P.subs.filter(s => s.id !== x.dataset.del); persist(); draw(); });
+    b.querySelectorAll('[data-phone]').forEach(x => x.onchange = () => { P.subs.find(s => s.id === x.dataset.phone).phone = x.value.trim(); persist(); });
     b.querySelector('#sf').onsubmit = e => {
       e.preventDefault(); const f = new FormData(e.target);
-      P.subs.push({ id: store.uid('s'), name: f.get('name'), trade: f.get('trade'), phone: f.get('phone') });
+      const tradeId = f.get('tradeId');
+      P.subs.push({ id: store.uid('s'), name: f.get('name'), tradeId, trade: TRADE_BY_ID[tradeId]?.name || '', phone: f.get('phone') });
       persist(); draw();
     };
   };
@@ -458,12 +664,13 @@ async function renderPlans() {
       <button id="trySamples" class="ghost">לנסות עם תוכניות לדוגמה</button></div>
     <p class="hint">התוכניות נשמרות ונקראות רק במכשיר הזה. התוכנה מזהה מספר גיליון, מקצוע וגרסה. "בניית מודל" קוראת את קווי השרטוט ומציעה קירות, עמודים, פתחים וצירים, ואתה מאשר לפני הבנייה. עובד על PDF שיוצא מתוכנת שרטוט, לא על סריקה.</p>
     <div id="pdfStatus"></div>
+    <div id="pfile"></div>
     <div id="missing" class="missing"></div>
     <table class="sheets"><thead><tr><th>גיליון</th><th>שם</th><th>מקצוע</th><th>גרסה</th><th>מצב</th><th></th></tr></thead><tbody>
     ${Object.values(byNo).flatMap(group => group.map(s => {
       const latest = group.every(o => o === s || (o.date || '') <= (s.date || ''));
       const state = s.notApplied ? '<span class="tag warn">גרסה חדשה, לא במודל</span>' : s.uploaded ? (s.applied ? '<span class="tag">במודל</span>' : '<span class="tag">הועלה</span>') : latest ? '<span class="tag">במודל</span>' : '<span class="tag old">ישנה</span>';
-      return `<tr data-sheet="${s.id}" class="${s.fileId ? 'clickable' : ''}"><td dir="ltr">${esc(s.no || '?')}</td><td>${esc(s.title || s.fileName)}${s.scanned ? ' <span class="tag warn">סרוק</span>' : ''}</td><td>${esc(s.disc || '?')}</td><td>${esc(s.rev || '?')}</td><td>${state}</td><td>${s.fileId && !s.scanned ? `<button class="ghost mini-btn" data-build="${s.id}">בניית מודל</button> <button class="ghost mini-btn" data-read="${s.id}" title="רשימת דלתות וחלונות, מפלסים, הערות כלליות">קריאת נתונים</button>${s.dataRead ? `<div class="mini">נקרא: ${esc(s.dataRead)}</div>` : ''}` : ''}</td></tr>`;
+      return `<tr data-sheet="${s.id}" class="${s.fileId ? 'clickable' : ''}"><td dir="ltr">${esc(s.no || '?')}</td><td>${esc(s.title || s.fileName)}${s.scanned ? ' <span class="tag warn">סרוק</span>' : ''}</td><td><select class="disc-sel" data-disc="${s.id}" aria-label="מקצוע של ${esc(s.no || s.title)}">${DISC_NAMES.map(d => `<option ${d === s.disc ? 'selected' : ''}>${d}</option>`).join('')}${s.disc && !DISC_NAMES.includes(s.disc) ? `<option selected>${esc(s.disc)}</option>` : ''}${!s.disc ? '<option selected value="">?</option>' : ''}</select></td><td>${esc(s.rev || '?')}</td><td>${state}</td><td>${s.fileId && !s.scanned ? `<button class="ghost mini-btn" data-build="${s.id}">בניית מודל</button> <button class="ghost mini-btn" data-read="${s.id}" title="רשימת דלתות וחלונות, מפלסים, הערות כלליות">קריאת נתונים</button>${s.dataRead ? `<div class="mini">נקרא: ${esc(s.dataRead)}</div>` : ''}` : ''}</td></tr>`;
     })).join('')}</tbody></table>`;
   t.querySelector('#pdfIn').onchange = e => addPlanFiles([...e.target.files]);
   t.querySelector('#trySamples').onclick = async () => {
@@ -474,7 +681,7 @@ async function renderPlans() {
       document.querySelector('[data-tab=plans]').click();
     }
     const files = [];
-    for (const n of ['A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf', 'SP-01_specification.pdf']) {
+    for (const n of ['G-001_sheet_index.pdf', 'L-001_site_levels.pdf', 'A-101_typical_floor.pdf', 'S-201_columns.pdf', 'A-501_door_window_schedule.pdf', 'A-301_section.pdf', 'S-001_general_notes.pdf', 'SP-01_specification.pdf']) {
       const blob = await (await fetch('samples/' + n)).blob();
       files.push(new File([blob], n, { type: 'application/pdf' }));
     }
@@ -499,12 +706,48 @@ async function renderPlans() {
     }
     persist(); rerunChecks(); renderPlans();
   }
-  t.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = e => { if (!e.target.closest('button')) showSheet(P.sheets.find(s => s.id === tr.dataset.sheet)); });
+  t.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = e => { if (!e.target.closest('button, select')) showSheet(P.sheets.find(s => s.id === tr.dataset.sheet)); });
+  t.querySelectorAll('[data-disc]').forEach(sel => sel.onchange = () => {
+    const sh = P.sheets.find(s => s.id === sel.dataset.disc);
+    sh.disc = sel.value; sh.discByUser = true; persist(); renderPlans();
+  });
+  renderProjectFile(t.querySelector('#pfile'));
   t.querySelectorAll('[data-build]').forEach(b => b.onclick = () => reviewSheet(P.sheets.find(s => s.id === b.dataset.build)));
   t.querySelectorAll('[data-read]').forEach(b => b.onclick = () => readSheetData(P.sheets.find(s => s.id === b.dataset.read)));
   const miss = missingInfo(P);
   const mbox = t.querySelector('#missing');
   if (mbox) mbox.innerHTML = miss.length ? `<h4>מה חסר כדי לדעת</h4><ul>${miss.map(m => `<li><b>${esc(m.title)}</b>${m.count ? ` (${m.count} רכיבים)` : ''}<div>להעלות: ${esc(m.need)}</div><div class="muted">משפיע על: ${esc(m.impact)}</div></li>`).join('')}</ul>` : '';
+}
+
+const DISC_NAMES = ['כללי', 'אדריכלות', 'קונסטרוקציה', 'חשמל', 'אינסטלציה', 'מיזוג אוויר', 'כיבוי אש', 'בטיחות', 'פיתוח', 'מפרט'];
+const NEED_ORDER = { yes: 0, often: 1, maybe: 2 };
+
+// The project file: what this type of project usually has, and what arrived (the architects' recommendation).
+function renderProjectFile(box) {
+  if (!box) return;
+  const prof = profileOf(P);
+  const fs = fileStatus(P, prof);
+  const counts = TYPE_COUNTS[prof.id];
+  const exp = fs.items.filter(i => i.need !== 'maybe');
+  const here = exp.filter(i => i.status === 'uploaded').length;
+  const idx = fs.index;
+  const missIdx = idx.filter(r => !r.uploaded);
+  const revDiff = idx.filter(r => r.revDiff);
+  const groups = [...new Set(fs.items.map(i => i.group))];
+  const mark = i => i.status === 'uploaded' ? '<span class="pf-st up" aria-label="הועלה">✓</span>' : i.status === 'listed' ? '<span class="pf-st listed" aria-label="ברשימה, לא הועלה">◐</span>' : `<span class="pf-st ${i.need === 'maybe' ? 'maybe' : 'miss'}" aria-label="${i.need === 'maybe' ? 'תלוי בפרויקט' : 'חסר'}">○</span>`;
+  box.innerHTML = `<section class="pfile">
+    <h4>תיק הפרויקט: ${esc(prof.name)}</h4>
+    ${idx.length ? `<p>לפי <b>רשימת הגיליונות</b> (${esc(P.sheetIndex.source)}): ${idx.length} גיליונות, ${idx.length - missIdx.length} הועלו${missIdx.length ? `, <b>חסרים ${missIdx.length}</b>` : ''}.</p>
+      ${missIdx.length ? `<ul class="pf-miss">${missIdx.map(r => `<li><span dir="ltr">${esc(r.no)}</span> ${esc(r.title)}${r.rev ? `, גרסה ${esc(r.rev)}` : ''}</li>`).join('')}</ul>` : ''}
+      ${revDiff.length ? `<p class="warn-text">גרסה שונה מהרשימה: ${revDiff.map(r => `<span dir="ltr">${esc(r.no)}</span> (ברשימה ${esc(r.rev)}, הועלתה ${esc(r.revs.join(', '))})`).join('; ')}</p>` : ''}
+      ${fs.extra.length ? `<p class="muted">הועלו ואינם ברשימה: ${fs.extra.map(s => `<span dir="ltr">${esc(s.no)}</span>`).join(', ')}. אולי הרשימה ישנה.</p>` : ''}`
+    : `<p class="hint">כדאי להעלות קודם את <b>רשימת הגיליונות</b> (בדרך כלל בגיליון הראשון) וללחוץ עליה "קריאת נתונים". כך התוכנה יודעת מה אמור להגיע ומה חסר. עד אז ההשוואה היא לתבנית של ${esc(prof.name)}.</p>`}
+    <details ${idx.length ? '' : 'open'}><summary>תוכניות ויועצים שבדרך כלל יש ב${esc(prof.name)}: ${here} מתוך ${exp.length} הגיעו</summary>
+      <p class="muted">בדרך כלל ${counts?.[0] || '?'} יועצים ו-${counts?.[1] || '?'} קבלני משנה. זו הערכה של האדריכלים בקבוצת החשיבה, לא תקן, והיא משתנה לפי גודל הפרויקט.</p>
+      ${groups.map(g => `<div class="pf-group"><b>${esc(g)}</b><ul>${fs.items.filter(i => i.group === g).sort((a, c) => NEED_ORDER[a.need] - NEED_ORDER[c.need]).map(i =>
+        `<li>${mark(i)}<span>${esc(i.name)}${i.need !== 'yes' ? ` <small>(${NEED_NAME[i.need]})</small>` : ''}${i.have.length ? ` <small dir="ltr">${esc([...new Set(i.have.map(s => s.no || s.title))].slice(0, 3).join(', '))}</small>` : i.status === 'listed' ? ' <small>ברשימה, לא הועלה</small>' : ''}</span></li>`).join('')}</ul></div>`).join('')}
+    </details>
+  </section>`;
 }
 
 // ---------------- build a model from a plan ----------------
@@ -778,7 +1021,7 @@ function settingsForm() {
     }
     if (P.demo && typeChanged) {
       const fresh = buildDemoProject(type);
-      Object.assign(P, { elements: fresh.elements, levels: fresh.levels, notes: fresh.notes, axes: fresh.axes, name: fresh.name,
+      Object.assign(P, { elements: fresh.elements, levels: fresh.levels, notes: fresh.notes, axes: fresh.axes, name: fresh.name, site: fresh.site, progress: fresh.progress, subs: P.subs.some(s => s.phone) ? P.subs : fresh.subs,
         sheets: [...fresh.sheets, ...P.sheets.filter(s => s.uploaded)], demoVersion: DEMO_VERSION, hidden: [] });
     }
     await store.saveProject(P);
@@ -821,16 +1064,42 @@ async function readSheetData(sheet) {
   $('#modal').showModal();
   const show = async () => {
     v = await extract(f.blob, page);
-    const sched = readSchedule(v.texts), lv = readLevels(v.texts), nt = readNotes(v.texts), sec = readSection(v), specHere = readSpecPage(v.texts);
+    const sched = readSchedule(v.texts), lv = readLevels(v.texts), nt = readNotes(v.texts), sec = readSection(v), specHere = readSpecPage(v.texts), idx = readSheetIndex(v.texts), site = readSiteLevels(v.texts);
+    // place the spot heights on the model through the building's axes, when the sheet shows them
+    let place = null;
+    if (site.spots.length) {
+      const cv = cropTo(v, null); cv.crop = null;
+      const det = detect(cv, findScale(v.texts) || sheet.scale || 100);
+      if (det.axes.x.length && det.axes.z.length) {
+        const ox = det.axes.x[0].pos, oy = det.axes.z[0].pos, k = det.k;
+        let dx = 0, dz = 0;
+        const ex = P.axes?.x?.find(a => det.axes.x.some(b => b.name === a[0])), ez = P.axes?.z?.find(a => det.axes.z.some(b => b.name === a[0]));
+        if (ex) dx = ex[1] - (det.axes.x.find(b => b.name === ex[0]).pos - ox) * k;
+        if (ez) dz = ez[1] - (det.axes.z.find(b => b.name === ez[0]).pos - oy) * k;
+        place = { f: (x, y) => [(x - ox) * k + dx, (y - oy) * k + dz], byName: !!(ex && ez), axes: det.axes.x.length + det.axes.z.length };
+      }
+    }
+    const fmtL = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}`;
     const marks = Object.values(sched);
     const fh = lv.steps.length ? lv.steps.slice().sort((a, c) => a - c)[Math.floor(lv.steps.length / 2)] : null;
     const floorsN = lv.floors.length >= 2 ? lv.floors.length - 1 : null;
     const fmt = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}`;
     b.innerHTML = `
       <div class="mhead"><h3>קריאת נתונים מ${esc(sheet.no || sheet.title)}</h3><button class="x" aria-label="סגירה">×</button></div>
-      <p class="hint">התוכנה מחפשת בגיליון שלוש דברים: רשימת דלתות וחלונות, מפלסים בחתך או בחזית, והערות כלליות. כל מספר כאן נקרא ישירות מהטקסט שבגיליון.</p>
+      <p class="hint">התוכנה מחפשת בגיליון: רשימת גיליונות, מפלסי קרקע, רשימת דלתות וחלונות, מפלסים, חתך, מפרט והערות כלליות. כל מספר כאן נקרא ישירות מהטקסט שבגיליון.</p>
       <div class="row"><label>עמוד <input id="dPage" type="number" min="1" max="${v.pages}" value="${page}" style="width:80px"></label><span class="muted">מתוך ${v.pages}</span></div>
       <form id="df" class="form">
+        ${idx.length ? `<fieldset class="choice"><legend>רשימת גיליונות</legend>
+          <p>נמצאו ${idx.length} גיליונות ברשימה.</p>
+          <table class="sheets"><thead><tr><th>גיליון</th><th>שם</th><th>גרסה</th></tr></thead><tbody>${idx.slice(0, 60).map(r => `<tr><td dir="ltr">${esc(r.no)}</td><td dir="auto">${esc(r.title)}</td><td>${esc(r.rev || '—')}</td></tr>`).join('')}</tbody></table>
+          <label class="inline-check"><input type="checkbox" name="index" checked> להשתמש כרשימת הגיליונות של הפרויקט</label>
+        </fieldset>` : ''}
+        ${site.spots.length || site.zeroAbs != null ? `<fieldset class="choice"><legend>מפלסי קרקע ופיתוח</legend>
+          ${site.zeroAbs != null ? `<p>±0.00 של הבניין = <b dir="ltr">+${site.zeroAbs.toFixed(2)}</b> (גובה מוחלט).</p>` : '<p class="warn-text">לא נמצאה הערה כמו "±0.00 = +48.60". בלעדיה אי אפשר להשוות גבהים מוחלטים לרצפה.</p>'}
+          ${site.spots.length ? `<p>נמצאו ${site.spots.filter(x => x.kind === 'design').length} נקודות גובה של קרקע מתוכננת ו-${site.spots.filter(x => x.kind === 'existing').length} של קרקע קיימת: <span dir="ltr">${site.spots.slice(0, 14).map(x => x.rel != null ? fmtL(x.rel) : x.raw).join(', ')}${site.spots.length > 14 ? '…' : ''}</span></p>
+            <p class="hint">${place ? `המיקום במודל נקבע לפי צירי הבניין שבגיליון${place.byName ? ', לפי שמות הצירים שכבר במודל' : ''}.` : 'לא נמצאו צירים בגיליון, לכן לנקודות לא יהיה מיקום במודל. הבדיקות ליד הבניין לא ירוצו.'} מספר בלי תווית (EGL, FGL, קרקע קיימת, פיתוח) לא נקרא, כי הוא יכול להיות מידה או גובה צינור.</p>` : ''}
+          <label class="inline-check"><input type="checkbox" name="site" checked> להשתמש במפלסי הקרקע</label>
+        </fieldset>` : ''}
         <fieldset class="choice"><legend>רשימת דלתות וחלונות</legend>
           ${marks.length ? `<label class="inline-check"><input type="checkbox" name="sched" checked> להשתמש ב-${marks.length} שורות</label>
             <table class="sheets"><thead><tr><th>סימון</th><th>רוחב</th><th>גובה</th><th>אדן</th><th>סוג</th></tr></thead><tbody>
@@ -859,7 +1128,7 @@ async function readSheetData(sheet) {
           ${Object.keys(nt).length && specHere.length < 3 ? `<p>${Object.entries(nt).map(([k, x]) => `${esc(k)}: <b>${esc(x)}</b>`).join(' · ')}</p><label class="inline-check"><input type="checkbox" name="notes" checked> להשתמש</label>`
             : '<p class="muted">לא נמצאו סוג בטון או כיסוי.</p>'}
         </fieldset>
-        <div class="actions"><button type="submit" class="accent" ${marks.length || lv.floors.length >= 2 || Object.keys(nt).length || sec || specHere.length >= 3 ? '' : 'disabled'}>עדכון המודל</button></div>
+        <div class="actions"><button type="submit" class="accent" ${site.spots.length || site.zeroAbs != null || idx.length || marks.length || lv.floors.length >= 2 || Object.keys(nt).length || sec || specHere.length >= 3 ? '' : 'disabled'}>עדכון המודל</button></div>
       </form>`;
     b.querySelector('.x').onclick = () => $('#modal').close();
     b.querySelector('#dPage').onchange = e => { page = Math.min(v.pages, Math.max(1, +e.target.value || 1)); show(); };
@@ -868,6 +1137,17 @@ async function readSheetData(sheet) {
       const fd = new FormData(e.target);
       P.data ||= {};
       const used = [];
+      if (fd.get('site')) {
+        const zero = site.zeroAbs ?? P.site?.zeroAbs ?? null;
+        const spots = site.spots.map((x, i) => {
+          const rel = x.rel ?? (x.abs != null && zero != null ? Math.round((x.abs - zero) * 100) / 100 : null);
+          const [mx, mz] = place ? place.f(x.x, x.y) : [null, null];
+          return { id: `${(sheet.no || 'gs').replace(/\W/g, '')}-${i}`, kind: x.kind, abs: x.abs, rel, x: mx, z: mz, raw: x.raw };
+        });
+        P.site = { zeroAbs: zero, source: sheet.no || sheet.title, spots };
+        used.push(`מפלסי קרקע (${spots.length})`);
+      }
+      if (fd.get('index')) { P.sheetIndex = { source: sheet.no || sheet.title, rows: idx }; used.push(`רשימת גיליונות (${idx.length})`); }
       if (fd.get('sched')) { P.data.schedule = { ...(P.data.schedule || {}), ...sched }; used.push('רשימה'); }
       if (fd.get('levels') && fh) { P.build = { ...(P.build || { slab: 0.2 }), fh, floors: floorsN }; P.data.levelsSource = sheet.no || sheet.title; used.push('מפלסים'); }
       if (fd.get('notes')) { P.notes = { ...(P.notes || {}), ...nt }; P.notesSheet = sheet.no || sheet.title; used.push('הערות'); }

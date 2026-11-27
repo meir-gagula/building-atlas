@@ -249,3 +249,41 @@ sp1.title('SP-01', 'TECHNICAL SPECIFICATION', 'SPECIFICATION', 'A')
 sp2.title('SP-01', 'TECHNICAL SPECIFICATION', 'SPECIFICATION', 'A')
 write_pdf_pages(os.path.join(here, 'SP-01_specification.pdf'), [sp1, sp2])
 print('spec written')
+
+# ---- sheet index (S-201 is listed at revision D, the uploaded sheet is C: planted) ----
+gi = Page()
+gi.text(100, 790, 'SHEET INDEX', 14, raw=True)
+for x, h in zip((100, 190, 560), ('SHEET', 'TITLE', 'REV')):
+    gi.text(x, 755, h, 10, raw=True)
+gi.ops.append("q 0.8 w 95 747 m 620 747 l S Q")
+index_rows = [('G-001', 'SHEET INDEX', 'A'), ('A-001', 'SITE PLAN AND BUILDING LINES', 'B'), ('A-101', 'TYPICAL FLOOR PLAN', 'B'),
+              ('A-102', 'ROOF PLAN', 'A'), ('A-201', 'ELEVATIONS', 'B'), ('A-301', 'SECTION A-A', 'B'),
+              ('A-501', 'DOOR AND WINDOW SCHEDULE', 'B'), ('A-601', 'REFLECTED CEILING PLAN', 'A'), ('S-001', 'GENERAL NOTES', 'A'),
+              ('S-101', 'FOUNDATION PLAN', 'B'), ('S-201', 'COLUMNS AND SLAB PLAN', 'D'), ('S-301', 'REBAR SCHEDULES', 'A'),
+              ('E-101', 'ELECTRICAL PLAN', 'A'), ('P-101', 'PLUMBING AND DRAINAGE PLAN', 'A'), ('M-101', 'HVAC PLAN', 'A'),
+              ('FS-001', 'FIRE SAFETY PLAN', 'A'), ('L-001', 'LANDSCAPE PLAN', 'A'), ('SP-01', 'TECHNICAL SPECIFICATION', 'A')]
+for i, (no, name, rev) in enumerate(index_rows):
+    y = 728 - i * 22
+    gi.text(100, y, no, 10, raw=True); gi.text(190, y, name, 10, raw=True); gi.text(560, y, rev, 10, raw=True)
+    gi.ops.append(f"q 0.3 w 95 {y - 7} m 620 {y - 7} l S Q")
+gi.title('G-001', 'SHEET INDEX', 'GENERAL', 'A')
+write_pdf(os.path.join(here, 'G-001_sheet_index.pdf'), gi)
+print('index written')
+
+# ---- site plan with ground levels: existing (EGL) rises to the back, designed (FGL) is cut level ----
+# Planted: FGL +48.58 at the entrance is 2 cm under the floor, the back yard slopes toward the building, a cut of about 1.3 m at the back.
+lp = Page(); lp.axes()
+for (x1, z1, x2, z2) in ((0, 0, 15, 0), (15, 0, 15, 9), (15, 9, 0, 9), (0, 9, 0, 0)):
+    lp.line(x1, z1, x2, z2, 1.2)
+lp.text(860, 175, '+-0.00 = +48.60', 10, raw=True)
+lp.ops[-1] = lp.ops[-1].replace('(+-0.00', '(\xb10.00')
+for (x, z, v, lab) in ((7.5, -1.2, '48.58', 'FGL'), (-1.5, 4.5, '48.30', 'FGL'), (16.5, 4.5, '48.30', 'FGL'), (7.5, 10.3, '48.25', 'FGL'),
+                       (7.5, 15.0, '48.45', 'FGL'), (7.5, -5.0, '48.15', 'FGL'),
+                       (-4.0, -6.0, '47.90', 'EGL'), (19.0, -6.0, '47.95', 'EGL'), (-4.0, 17.0, '49.90', 'EGL'), (19.0, 17.0, '50.00', 'EGL'), (3.0, 7.0, '48.90', 'EGL'), (7.5, 17.5, '49.85', 'EGL')):
+    lp.circle(x, z, 0.12)
+    lp.text(x + 0.2, z + 0.15, v, 8)
+    lp.text(x + 1.5, z + 0.15, lab, 7)
+lp.text(860, 160, 'FGL = FINISHED GROUND LEVEL, EGL = EXISTING GROUND LEVEL', 7, raw=True)
+lp.title('L-001', 'SITE DEVELOPMENT AND LEVELS', 'LANDSCAPE', 'A')
+write_pdf(os.path.join(here, 'L-001_site_levels.pdf'), lp)
+print('site written')

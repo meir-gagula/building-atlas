@@ -90,6 +90,7 @@ export function readLevels(texts) {
     if (v == null) continue;
     const row = rs.find(r => r.items.includes(t));
     const label = (row?.items || []).filter(o => o !== t && Math.abs(o.x - t.x) < 160).map(o => o.str).join(' ');
+    if (SITE_WORDS.test(label)) continue; // a ground level on a site plan, not a floor
     vals.push({ v, kind: CEIL.test(label + s) ? 'ceiling' : ROOF.test(label + s) ? 'roof' : FLOOR.test(label + s) ? 'floor' : 'unknown', label: label.slice(0, 40), x: t.x, y: t.y });
   }
   const uniq = (arr) => [...new Set(arr.map(x => Math.round(x * 100) / 100))].sort((a, b) => a - b);
@@ -188,7 +189,8 @@ export function readSpecPage(texts) {
   let cur = null;
   for (const line of lines) {
     const m = line.match(/^(\d{1,2}(?:\.\d{1,3}){1,3})\.?\s+(.+)$/);
-    if (m) { cur = { num: m[1], title: m[2].slice(0, 80), text: m[2] }; out.push(cur); }
+    // a clause has words after its number; "48.45 FGL" on a site plan is a spot height, not a clause
+    if (m && m[2].length >= 8 && /[A-Za-zא-ת]{4,}/.test(m[2])) { cur = { num: m[1], title: m[2].slice(0, 80), text: m[2] }; out.push(cur); }
     else if (cur && cur.text.length < 1500) cur.text += ' ' + line;
   }
   return out;
@@ -228,4 +230,58 @@ export function specConcrete(clauses) {
     if (/(תקר|slab)/i.test(t)) out['בטון תקרות'] ||= { grade, num: c.num };
   }
   return out;
+}
+
+// ---------------- sheet index (the list of drawings on the first sheet) ----------------
+// Each office numbers sheets its own way (A-101, א-01, 01), so the number is only trusted
+// as a key for matching, after normalising it. The title is kept as written.
+const SHEET_NO = /^(?:[A-Z]{1,3}|[א-ת]{1,2})[-_.\s]?\d{1,4}[A-Z]?$/;
+export const normSheetNo = s => String(s || '').toUpperCase().replace(/[\s\-_.]/g, '').replace(/^([^\d]*)0*(\d)/, '$1$2');
+
+export function readSheetIndex(texts) {
+  const hasHead = texts.some(t => /רשימת (?:ה)?(?:גיליונות|תוכניות|תכניות|גליונות)|sheet index|drawing (?:list|index)|list of drawings/i.test(t.str));
+  const out = [];
+  for (const r of rows(texts, 4)) {
+    const items = r.items.map(t => t.str.trim()).filter(Boolean);
+    const k = items.findIndex(s => SHEET_NO.test(s));
+    if (k < 0) continue;
+    const rest = items.filter((_, j) => j !== k);
+    const date = rest.find(s => /^\d{1,2}[./]\d{1,2}[./]\d{2,4}$/.test(s)) || null;
+    const rev = [...rest].reverse().find(s => s !== date && /^(?:[A-Z]|[א-ת]|\d{1,2})$/.test(s)) || null;
+    const title = rest.filter(s => s !== date && s !== rev).join(' ').trim();
+    if (!title || title.length < 3 || /^(?:rev(?:ision)?|גרסה|מהדורה|scale|קנ"מ)/i.test(title)) continue; // the title block, not a row
+    const no = items[k].replace(/\s/g, '');
+    if (out.some(r => normSheetNo(r.no) === normSheetNo(no))) continue;
+    out.push({ no, title, rev, date });
+  }
+  // a page with a few sheet numbers in notes is not an index
+  return hasHead && out.length >= 3 || out.length >= 6 ? out : [];
+}
+
+// ---------------- ground levels on a site / survey plan ----------------
+// "±0.00 = +48.60" ties the building's zero to the absolute height. Spot heights are numbers like 48.30
+// with a label nearby: existing ground (EGL, קרקע קיימת/טבעית) or designed ground (FGL, פיתוח, מתוכנן).
+const SITE_WORDS = /(קרקע|פיתוח|טבעי|EGL|NGL|FGL|\bEG\b|\bFG\b|exist|propos|ground)/i;
+const EXIST_WORDS = /(קיים|קיימת|טבעי|טבעית|EGL|NGL|\bEG\b|exist|natural)/i;
+const DESIGN_WORDS = /(מתוכנן|מתוכננת|פיתוח|סופי|FGL|\bFG\b|design|propos|finish)/i;
+
+export function readSiteLevels(texts) {
+  let zeroAbs = null;
+  const ZERO = /(?:±|\+\/-|\+-)?\s*0[.,]00\s*=\s*\+?(\d{1,4}[.,]\d{1,3})/;
+  for (const t of texts) { const m = t.str.match(ZERO); if (m) { zeroAbs = +m[1].replace(',', '.'); break; } }
+  const spots = [];
+  for (const t of texts) {
+    const m = t.str.trim().match(/^([+\-±–−]?)\s?(\d{1,4}[.,]\d{2})$/);
+    if (!m) continue;
+    const val = (/[-–−]/.test(m[1]) ? -1 : 1) * +m[2].replace(',', '.');
+    const near = texts.filter(o => o !== t && Math.hypot(o.x - t.x, o.y - t.y) < 45 && !/^[+\-±]?\d/.test(o.str.trim()));
+    const lab = near.map(o => o.str).join(' ');
+    if (/(floor|ceiling|clg|roof|parapet|תקרה|גג|מעקה|קומה)/i.test(lab)) continue;
+    const kind = EXIST_WORDS.test(lab) ? 'existing' : DESIGN_WORDS.test(lab) ? 'design' : null;
+    if (!kind) continue; // an unlabelled number could be anything: dimension, area, pipe level
+    const absolute = !m[1] && val > 10;
+    spots.push({ x: t.x, y: t.y, raw: m[0], kind, abs: absolute ? val : null, rel: absolute ? null : val });
+  }
+  for (const s of spots) if (s.rel == null && zeroAbs != null) s.rel = Math.round((s.abs - zeroAbs) * 100) / 100;
+  return { zeroAbs, spots };
 }

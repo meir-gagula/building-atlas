@@ -52,12 +52,18 @@ export const BUILDING_TYPES = [
   },
 ];
 
+// ground thresholds, the same starting values for every type
+for (const t of BUILDING_TYPES) Object.assign(t.th, { minGroundGap: 0.15, maxEntranceStep: 0.02, maxCutFill: 1.0 });
+
 export const TYPE_BY_ID = Object.fromEntries(BUILDING_TYPES.map(t => [t.id, t]));
 export const THRESHOLD_LABELS = {
   minCeiling: ['גובה חדר נטו מינימלי', "מ'"],
   minDoor: ['רוחב דלת מינימלי (נגישות)', "מ'"],
   minRailing: ['גובה מעקה מינימלי', "מ'"],
   minSillUpper: ['גובה אדן מינימלי בקומות עליונות (בטיחות ילדים)', "מ'"],
+  minGroundGap: ['מרווח מינימלי בין קרקע מתוכננת ליד הבניין לרצפת קומת הקרקע', "מ'"],
+  maxEntranceStep: ['מדרגה מקסימלית בכניסה בלי רמפה', "מ'"],
+  maxCutFill: ['פער בין קרקע קיימת למתוכננת שמחייב קיר תמך או מדרון', "מ'"],
 };
 export const profileOf = p => TYPE_BY_ID[p?.buildingType] || TYPE_BY_ID.saturated;
 export const thresholdsOf = p => ({ ...profileOf(p).th, ...(p?.thresholds || {}) });

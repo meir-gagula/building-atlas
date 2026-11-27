@@ -2,8 +2,8 @@
 // It has every system, and a few mistakes planted on purpose so the checks have something to find.
 // Units: metres. x = east, y = up, z = north.
 import { TYPE_BY_ID } from './buildingTypes.js';
-
-export const DEMO_VERSION = 8;
+import { tradesFor, sampleProgress } from './trades.js';
+export const DEMO_VERSION = 11;
 
 const ST = 0.22;   // slab thickness
 const BD = 0.38;   // beam depth below slab
@@ -376,7 +376,7 @@ export function buildDemoProject(typeId = 'saturated') {
       props: { 'סוג': 'תקרת גבס', 'גובה': `${hc.toFixed(2)} מ'` }, src: src('A-501') });
   }
 
-  return {
+  const project = {
     id: 'demo-' + Date.now().toString(36),
     name: `${T.name} לדוגמה`,
     buildingType: typeId,
@@ -389,12 +389,29 @@ export function buildDemoProject(typeId = 'saturated') {
     notesSheet: 'S-001',
     sheets: SHEETS,
     elements: els,
-    subs: [
-      { id: 's1', name: 'שלד ובטון בע"מ', trade: 'שלד', phone: '' },
-      { id: 's2', name: 'א.ב. חשמל', trade: 'חשמל', phone: '' },
-      { id: 's3', name: 'צנרת הצפון', trade: 'אינסטלציה', phone: '' },
-      { id: 's4', name: 'קור-אוויר', trade: 'מיזוג אוויר', phone: '' },
-    ],
     tasks: [],
   };
+  // ground levels: the plot rises toward the back (existing), the yard is cut level (designed).
+  // Planted: ground at the entrance only 2 cm below the floor, yard sloping toward the rear wall, a 1.3 m cut with no retaining wall.
+  const Z0 = 48.6, sp = (kind, x, z, rel) => ({ kind, x: r2(x), z: r2(z), rel, abs: r2(Z0 + rel) });
+  project.site = { zeroAbs: Z0, source: 'L-001', spots: [
+    sp('design', W / 2, -1.0, -0.02), sp('design', -1.2, D / 2, -0.30), sp('design', W + 1.2, D / 2, -0.30),
+    sp('design', W / 2, D + 1.2, -0.35), sp('design', W / 2, D + Math.min(6, yard - 1), -0.15), sp('design', W / 2, -5, -0.45),
+    sp('existing', P0.x0 + 1, P0.z0 + 1, -0.70), sp('existing', P0.x1 - 1, P0.z0 + 1, -0.65), sp('existing', P0.x0 + 1, P0.z1 - 1, 1.30),
+    sp('existing', P0.x1 - 1, P0.z1 - 1, 1.40), sp('existing', W / 2, D / 2, 0.30), sp('existing', W / 2, P0.z1 - 0.5, 1.35),
+  ].map((x, i) => ({ id: 'd' + i, ...x })) };
+  const active = tradesFor(project, T);
+  project.subs = active.filter(t => SUB_NAMES[t.id]).map(t => ({ id: 's-' + t.id, name: SUB_NAMES[t.id], tradeId: t.id, trade: t.name, phone: '' }));
+  project.progress = sampleProgress(project, active);
+  return project;
 }
+
+// invented names for the sample building's subcontractors
+const SUB_NAMES = {
+  earth: 'עפר וחפירות', piles: 'כלונסאות הדרום', frame: 'שלד ובטון בע"מ', rebar: 'ברזל השרון', steel: 'פלדה ומבנים',
+  masonry: 'בנייה וגימור', waterproof: 'איטום פלוס', stone: 'אבן וחיפוי', aluminium: 'אלומיניום הצפון',
+  electric: 'א.ב. חשמל', plumbing: 'צנרת הצפון', hvac: 'קור-אוויר', fire: 'מערכות כיבוי', lift: 'מעליות המרכז',
+  lowv: 'תקשורת ואינטרקום', pa: 'מערכות שמע', plaster: 'טיח ושפכטל', tiling: 'ריצוף ואריחים', drywall: 'גבס ותקרות',
+  carpentry: 'נגריית העמק', kitchen: 'מטבחים מוסדיים', metal: 'מסגריית הגליל', marble: 'שיש ומשטחים', paint: 'צבע וגמר',
+  landscape: 'גן ונוף', shade: 'הצללות ומשחק', pool: 'בריכות', clean: 'ניקיון ומסירה',
+};

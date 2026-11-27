@@ -12,6 +12,7 @@ export async function pdfjs() {
 }
 
 const DISC = [
+  ['כללי', ['רשימת גיליונות', 'רשימת תוכניות', 'sheet index', 'drawing list', 'list of drawings'], 'G'],
   ['מפרט', ['מפרט טכני', 'specification', 'מפרט'], 'SP'],
   ['קונסטרוקציה', ['קונסטרוקציה', 'זיון', 'ברזל', 'כלונס', 'structural', 'reinforcement'], 'S'],
   ['חשמל', ['חשמל', 'תאורה', 'לוח חשמל', 'electrical', 'lighting'], 'E'],
@@ -37,7 +38,7 @@ export async function readPlan(file) {
     if (noMatch && noMatch[1] === prefix) score += 2;
     if (score > best) { best = score; disc = name; }
   }
-  const rev = (text.match(/(?:גרסה|מהדורה|עדכון|rev(?:ision)?\.?)\s*[:\-]?\s*([א-ת]|[A-Z]|\d{1,2})(?![א-תA-Za-z])/i) || [])[1] || null;
+  const rev = (text.match(/(?:גרסה|מהדורה|עדכון|rev(?:ision)?\.?)\s*[:\-]?\s*([א-ת]|[A-Z]|\d{1,2})(?![א-תA-Za-z0-9-])/i) || [])[1] || null;
   const date = (text.match(/\b(\d{1,2})[./](\d{1,2})[./](20\d{2}|\d{2})\b/) || [])[0] || null;
   return {
     pages: doc.numPages,

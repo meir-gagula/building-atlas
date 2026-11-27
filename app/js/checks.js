@@ -1,4 +1,7 @@
 import { thresholdsOf, profileOf } from './buildingTypes.js';
+import { normSheetNo } from './sheetdata.js';
+import { groundIssues, groundMissing } from './ground.js';
+import { tradesFor, blockersOf, statusOf, TRADE_BY_ID, STATUS } from './trades.js';
 
 // Checks engine. Every rule is plain code that explains what it checked.
 // Nothing here "approves" anything: every finding is "for checking with ...".
@@ -183,6 +186,43 @@ export function runChecks(project) {
     });
   }
 
+  // 8b. The sheet index lists a newer revision than the one uploaded
+  for (const r of project.sheetIndex?.rows || []) {
+    const k = normSheetNo(r.no);
+    const have = project.sheets.filter(s => normSheetNo(s.no) === k);
+    if (!r.rev || !have.length || have.some(s => String(s.rev || '').toUpperCase() === String(r.rev).toUpperCase())) continue;
+    const used = els.filter(e => normSheetNo(e.src?.sheet) === k);
+    push({
+      rule: 'index_rev', severity: 'high',
+      title: `ברשימת הגיליונות ${r.no} בגרסה ${r.rev}, ואצלך גרסה ${have.map(s => s.rev || '?').join(', ')}`,
+      detail: `רשימת הגיליונות (${project.sheetIndex.source}) מציינת גרסה אחרת מזו שהועלתה.${used.length ? ` ${used.length} רכיבים במודל באים מהגיליון הזה.` : ''} ייתכן שיש גרסה חדשה שלא הגיעה אליך, או שהרשימה לא עודכנה.`,
+      action: 'לבקש מהמתכנן את הגרסה העדכנית, או אישור שהגרסה שבידך היא האחרונה.',
+      who: 'מנהל הפרויקט, המתכנן', elements: used.map(e => e.id), sheets: [r.no],
+    });
+  }
+
+  // 8c. A trade entered a floor before the trades it depends on were approved there
+  const active = tradesFor(project, profileOf(project));
+  for (const t of active) {
+    for (const [key, cell] of Object.entries(project.progress?.[t.id] || {})) {
+      if (!cell?.s || cell.s === 'none') continue;
+      const bl = blockersOf(project, t, key, active);
+      if (!bl.length) continue;
+      const lv = key === 'site' ? 'פיתוח' : project.levels?.find(l => String(l.i) === key)?.name || `קומה ${key}`;
+      const names = bl.map(b => TRADE_BY_ID[b].name);
+      push({
+        rule: 'sequence', severity: bl.includes('waterproof') ? 'high' : 'medium',
+        title: `${t.name}: התחילו ב${lv} לפני אישור ${names.join(' ו')}`,
+        detail: `לפי סדר העבודה, ${t.name} נכנסים אחרי ${names.join(', ')}. ${bl.map(b => `${TRADE_BY_ID[b].name}: ${STATUS[statusOf(project, b, key)].name}`).join('. ')}.${bl.includes('waterproof') ? ' ריצוף לפני בדיקת הצפה עלול לחייב פירוק.' : ''}`,
+        action: `לבדוק עם ${t.name} מה כבר בוצע, ולהשלים קבלת שטח מ${names.join(' ומ')} לפני שממשיכים.`,
+        who: t.name, elements: els.filter(e => (e.trades || []).includes(t.id) && String(e.layer === 'site' ? 'site' : e.level) === key).map(e => e.id), sheets: [],
+      });
+    }
+  }
+
+  // 8d. Ground levels around the building
+  for (const g of groundIssues(project, els, thresholdsOf(project))) push(g);
+
   // 9. Missing information
   for (const d of els.filter(e => e.type === 'drain' && !e.props?.['שיפוע'])) push({
     rule: 'missing', severity: 'info',
@@ -321,6 +361,7 @@ export function missingInfo(project) {
   if (!project.notes || !project.notes['בטון עמודים']) out.push({ title: 'סוג הבטון לא ידוע', count: null, need: 'הערות כלליות לקונסטרוקציה', impact: 'בדיקת סוג בטון ורשימה לפני יציקה' });
   const sys = [['electric', 'חשמל'], ['plumbing', 'אינסטלציה'], ['hvac', 'מיזוג אוויר'], ['fire', 'כיבוי אש']].filter(([l]) => !els.some(e => e.layer === l)).map(([, n]) => n);
   if (sys.length) out.push({ title: `אין תוכניות ${sys.join(', ')}`, count: null, need: `תוכניות ${sys.join(', ')}`, impact: 'התנגשויות בין מערכות לשלד ולתקרות' });
+  out.push(...groundMissing(project));
   if (!project.spec?.length) out.push({ title: 'אין מפרט טכני', count: null, need: 'מפרט טכני (PDF עם טקסט, לא סריקה)', impact: 'כרטיס כל רכיב יציג את סעיפי המפרט שלו, ובדיקת סתירות בין המפרט להערות' });
   if (els.some(e => e.type === 'column') && !els.some(e => e.type === 'beam')) out.push({ title: 'אין קורות במודל', count: null, need: 'חתך שעובר דרך קורות, או תוכנית תקרות וקורות', impact: 'קורות מול חלונות, תעלות ותקרות תלויות' });
   if (count(/^מיקום$/)) out.push({ title: 'מיקום הקורות משוער', count: count(/^מיקום$/), need: 'תוכנית תקרות וקורות של הקונסטרוקטור', impact: 'כל בדיקה שמערבת קורות' });
